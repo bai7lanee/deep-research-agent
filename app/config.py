@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-v4-flash"
     max_agent_steps: int = 8
+    rag_base_url: str = "http://127.0.0.1:8001"   # TiDB 文档检索服务（tidb-doc-assistant 的 /search）
 
 @lru_cache
 def get_settings() -> Settings:

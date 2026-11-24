@@ -6,6 +6,6 @@ import 这个包时，会依次执行下面 import 的每个工具文件，里�
 
 from app.tools.registry import TOOLS, Tool, tool
 
-from app.tools import basic  # noqa: F401  只为触发登记，不直接使用
+from app.tools import basic, rag  # noqa: F401  只为触发登记，不直接使用
 
 __all__ = ["TOOLS", "Tool", "tool"]
