@@ -56,8 +56,8 @@ def test_tool_schema_format():
 
 
 def test_run_tool_ok():
-    assert run_tool("calculator", '{"expression": "23*47"}') == "1081"
-    assert "-" in run_tool("get_current_time", "{}")
+    assert asyncio.run(run_tool("calculator", '{"expression": "23*47"}')) == "1081"
+    assert "-" in asyncio.run(run_tool("get_current_time", "{}"))
 
 
 @pytest.mark.parametrize(
@@ -70,7 +70,7 @@ def test_run_tool_ok():
     ],
 )
 def test_run_tool_never_raises(name, arguments):
-    result = run_tool(name, arguments)  # 这一行抛异常就说明没兜住
+    result = asyncio.run(run_tool(name, arguments))  # 这一行抛异常就说明没兜住
     assert result.startswith("错误")
 
 

@@ -8,7 +8,7 @@ app/tools/__init__.py 里 import 一次，否则里面的 @tool 永远不会运�
 """
 
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from pydantic import BaseModel
 
@@ -17,7 +17,7 @@ from pydantic import BaseModel
 class Tool:
     name: str
     args_model: type[BaseModel]   # 表格模板
-    func: Callable[[Any], str]    # 收到"验收过的表格"，返回文字结果
+    func: Callable[[Any], str | Awaitable[str]]   # 收到"验收过的表格"，返回文字结果；可以是普通函数，也可以是 async 函数
 
 
 TOOLS: dict[str, Tool] = {}       # 花名册：工具名 → Tool

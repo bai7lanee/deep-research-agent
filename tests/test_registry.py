@@ -1,5 +1,7 @@
 """D3 第 1 步：检查 @tool 装饰器。"""
 
+import asyncio
+
 import pytest
 from pydantic import BaseModel
 
@@ -12,15 +14,6 @@ class EchoArgs(BaseModel):
     """测试用：原样返回一段文字。"""
 
     text: str
-
-
-@pytest.fixture
-def clean_tools():
-    """TOOLS 是全局花名册：测试里临时登记的工具，测完要撤掉，别影响其他测试。"""
-    saved = dict(TOOLS)
-    yield
-    TOOLS.clear()
-    TOOLS.update(saved)
 
 
 def test_basic_tools_registered():
@@ -38,7 +31,7 @@ def test_decorator_registers_new_tool(clean_tools):
     assert "echo_for_test" in TOOLS, "工具名应该取函数名"
     assert TOOLS["echo_for_test"].args_model is EchoArgs
     # 新工具不用改循环，run_tool 直接就能用
-    assert run_tool("echo_for_test", '{"text": "hi"}') == "hi"
+    assert asyncio.run(run_tool("echo_for_test", '{"text": "hi"}')) == "hi"
 
 
 def test_decorator_returns_original_function(clean_tools):

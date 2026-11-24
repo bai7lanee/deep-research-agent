@@ -17,6 +17,7 @@ from openai import AsyncOpenAI
 from pydantic import ValidationError
 
 from app.tools import TOOLS, Tool
+import inspect
 
 
 # ═══════════════════════ 第 1 部分：生成 Schema ═══════════════════════
@@ -53,7 +54,7 @@ def tool_schema(tool: Tool) -> dict:
 # ═══════════════════════ 第 2 部分：执行一张纸条 ═══════════════════════
 
 
-def run_tool(name: str, arguments: str) -> str:
+async def run_tool(name: str, arguments: str) -> str:
     """TODO 2：执行一张纸条。**永远返回字符串，绝不抛异常。**
 
     name      —— LLM 写的工具名，例如 "calculator"
@@ -72,12 +73,15 @@ def run_tool(name: str, arguments: str) -> str:
     tool = TOOLS[name]
 
     try:
+        
         args = tool.args_model.model_validate_json(arguments)
     except ValidationError as e:
         return f"错误：参数格式不正确 - {e}"
     
     try:
-        return tool.func(args)
+        if inspect.iscoroutinefunction(tool.func):
+            return await tool.func(args)
+        return await asyncio.to_thread(tool.func, args)
     except Exception as e:
         return f"错误：执行工具时出错 - {e}"
 
@@ -126,7 +130,7 @@ async def run_agent(question: str, client: AsyncOpenAI, model: str, max_steps: i
         for call in msg.tool_calls:
             tool_name = call.function.name
             tool_args = call.function.arguments
-            result = run_tool(tool_name, tool_args)
+            result = await run_tool(tool_name, tool_args)
             print(f"[Step {step+1}] 调用工具 {tool_name}({tool_args}) -> {result}")
             messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
     
