@@ -4,13 +4,18 @@
     conda activate tidb-rag
     uvicorn tidb_rag.server:app --port 8001
 这里的工具只负责"打电话点单"：POST /search，拿回原文片段和出处，整理成文字交给 LLM。
+
+容错（第 5 步）：超时写在 make_client 里，重试由 fetch_chunks 上的 @http_retry 负责，
+降级写在 search_tidb_docs 里：知识库实在不可用时，改去 TiDB 官网做网页搜索。
 """
 
 import httpx
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
+from app.tools import web
 from app.tools.registry import tool
+from app.tools.resilience import RAG_TIMEOUT, http_retry
 
 
 class SearchTidbDocsArgs(BaseModel):
@@ -28,23 +33,36 @@ class SearchTidbDocsArgs(BaseModel):
 
 
 def make_client() -> httpx.AsyncClient:
-    """（已写好）造一部"电话"，拨号前缀是检索服务的地址。测试时会被换成假电话。"""
-    return httpx.AsyncClient(base_url=get_settings().rag_base_url)
+    """造一部"电话"，拨号前缀是检索服务的地址；timeout 是最多等多久。测试时会被换成假电话。"""
+    return httpx.AsyncClient(base_url=get_settings().rag_base_url, timeout=RAG_TIMEOUT)
+
+
+@http_retry
+async def fetch_chunks(query: str) -> list[dict]:
+    """打一次电话，拿回原文片段。超时由 make_client 管；失败了要不要重拨，由 @http_retry 决定。"""
+    async with make_client() as client:
+        resp = await client.post("/search", json={"query": query})
+        resp.raise_for_status()
+    return resp.json()["chunks"]
+
+
+def format_chunks(chunks: list[dict], query: str) -> str:
+    """把原文片段整理成带编号和出处的文字（你在第 3 步写的，原样搬过来）。"""
+    if not chunks:
+        return f"没有检索到与「{query}」相关的内容。可以换个关键词再查一次；仍然没有的话，如实告诉用户知识库里没有相关资料。"
+    parts = []
+    for i, chunk in enumerate(chunks, 1):
+        parts.append(f"[{i}] 来源：{chunk['source']}\n{chunk['content']}")
+    return "\n\n".join(parts)
 
 
 @tool(SearchTidbDocsArgs)
 async def search_tidb_docs(args: SearchTidbDocsArgs) -> str:
-    """请求 TiDB 文档检索服务，把原文片段整理成带编号和出处的文字。
-
-    这里不自己 try/except：出错了让异常抛出去，由 run_tool 接住并变成 "错误：……" 交回给 LLM。
+    """查 TiDB 文档知识库；知识库重试后仍然不可用时，降级为在 TiDB 官网上做网页搜索。
     """
-    async with make_client() as client:
-        resp = await client.post("/search", json={"query": args.query})
-        resp.raise_for_status()
-    chunks = resp.json()["chunks"]
-    if not chunks:
-        return f"没有检索到与「{args.query}」相关的内容。可以换个关键词再查一次；仍然没有的话，如实告诉用户知识库里没有相关资料。"
-    parts = []
-    for i, chunk in enumerate(chunks, 1):
-        parts.append(f"[{i}] 来源：{chunk['source']}\n{chunk['content']}")
-    return '\n\n'.join(parts)
+    try:
+        chunks = await fetch_chunks(args.query)
+    except Exception as e:
+        parts = await web.search_official_site(args.query)
+        return f"（降级）知识库暂时不可用 {e}，以下内容来自 TiDB 官网网页搜索:\n\n" + parts
+    return format_chunks(chunks, args.query)

@@ -6,7 +6,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from app.agent_core import TOOLS, run_agent, run_tool, tool_schema
+from app.agent_core import FALLBACK_NOTE, TOOLS, run_agent, run_tool, tool_schema
 
 
 # ─────────────── 小工具：伪造 LLM 的回复 ───────────────
@@ -128,7 +128,7 @@ def test_max_steps_fuse():
         return reply(tool_calls=[note(f"call_{n}", "get_current_time", "{}")])
 
     fake = FakeClient(script)
-    assert ask(fake, max_steps=3) == "兜底总结"
+    assert ask(fake, max_steps=3) == "兜底总结" + FALLBACK_NOTE, "兜底回答末尾要由代码加上提醒"
     assert len(fake.calls) == 4, "3 步 + 1 次兜底 = 4 次"
     assert not fake.calls[-1].get("tools"), "兜底那次不要传 tools"
     tool_msgs = [m for m in fake.calls[-1]["messages"] if m["role"] == "tool"]

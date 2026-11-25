@@ -24,7 +24,7 @@ import inspect
 
 
 def tool_schema(tool: Tool) -> dict:
-    """TODO 1：把一个工具变成 DeepSeek 要的"空白点单表格"。
+    """把一个工具变成 DeepSeek 要的"空白点单表格"。
 
     目标格式：
         {
@@ -55,7 +55,7 @@ def tool_schema(tool: Tool) -> dict:
 
 
 async def run_tool(name: str, arguments: str) -> str:
-    """TODO 2：执行一张纸条。**永远返回字符串，绝不抛异常。**
+    """执行一张纸条。**永远返回字符串，绝不抛异常。**
 
     name      —— LLM 写的工具名，例如 "calculator"
     arguments —— LLM 写的参数，是一段 JSON 字符串，例如 '{"expression": "23*47"}'
@@ -90,6 +90,8 @@ async def run_tool(name: str, arguments: str) -> str:
 
 SYSTEM_PROMPT = "你是一个乐于助人的助手。需要计算或查询时间时，请调用工具，不要自己编。"
 FALLBACK_HINT = "工具调用步数已用完。请不要再调用工具，根据上面已经拿到的信息直接回答用户；信息不够就如实说明。"
+# 兜底提醒由【代码】加在回答末尾，不靠 prompt（D2 待办）。prompt 只是请求，这句话必须保证出现。
+FALLBACK_NOTE = "\n\n（提示：工具调用步数已用完，以上回答可能不完整。）"
 
 
 def assistant_to_dict(msg: Any) -> dict:
@@ -137,7 +139,8 @@ async def run_agent(question: str, client: AsyncOpenAI, model: str, max_steps: i
     # 保险丝断了，追加兜底提示，再问一次 LLM
     messages.append({"role": "user", "content": FALLBACK_HINT})
     resp = await client.chat.completions.create(model=model, messages=messages)
-    return resp.choices[0].message.content
+    # TODO（第 5 步·D2 待办）：在兜底回答的末尾加上 FALLBACK_NOTE
+    return resp.choices[0].message.content + FALLBACK_NOTE
 
 
 # ═══════════════════════ 真实试跑入口 ═══════════════════════

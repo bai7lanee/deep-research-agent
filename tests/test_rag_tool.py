@@ -64,11 +64,4 @@ def test_no_results_is_honest_not_error(fake_service):
     assert result.startswith("没有检索到"), "空结果不是错误，要如实告诉 LLM"
 
 
-def test_server_error_goes_back_to_llm(fake_service):
-    fake_service["status"] = 500
-    assert call().startswith("错误"), "状态码 500 要变成异常，交给 run_tool 变成 '错误：……'"
-
-
-def test_service_down_goes_back_to_llm(fake_service):
-    fake_service["error"] = httpx.ConnectError("连不上")  # 模拟检索服务没启动
-    assert call().startswith("错误")
+# 500、连不上这类故障：加了重试和降级以后，行为变了，测试挪到 tests/test_resilience.py

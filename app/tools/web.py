@@ -11,9 +11,11 @@ from pydantic import BaseModel, Field
 
 from app.config import get_settings
 from app.tools.registry import tool
+from app.tools.resilience import WEB_TIMEOUT, http_retry
 
 TAVILY_BASE_URL = "https://api.tavily.com"
 MAX_RESULTS = 5   # 每次最多要几条结果。条数越多，塞给 LLM 的字越多（token 越贵）
+TIDB_OFFICIAL_SITE = "docs.pingcap.com"   # 降级时只在 TiDB 官网里搜
 
 
 class WebSearchArgs(BaseModel):
@@ -29,26 +31,45 @@ class WebSearchArgs(BaseModel):
 
 
 def make_client() -> httpx.AsyncClient:
-    """造一部打给 Tavily 的电话：拨号前缀是 Tavily 的地址，每次通话都自动带上 API key。测试时会被换成假电话。"""
+    """造一部打给 Tavily 的电话：拨号前缀是 Tavily 的地址，每次通话都自动带上 API key；timeout 是最多等多久。
+    测试时会被换成假电话。"""
     return httpx.AsyncClient(
         base_url=TAVILY_BASE_URL,
         headers={"Authorization": f"Bearer {get_settings().tavily_api_key}"},
+        timeout=WEB_TIMEOUT,
     )
+
+
+@http_retry
+async def fetch_results(query: str, include_domains: list[str] | None = None) -> list[dict]:
+    """打一次电话，拿回网页结果。include_domains：只在这些网站里搜（降级时用）。
+
+    Tavily 的常见错误码：401 key 不对、429 请求太频繁、432 免费额度用完、500 对方出错。
+    哪些值得重拨，由 @http_retry 里的 is_retryable 决定。
+    """
+    body: dict = {"query": query, "max_results": MAX_RESULTS}
+    if include_domains:
+        body["include_domains"] = include_domains
+    async with make_client() as client:
+        resp = await client.post("/search", json=body)
+        resp.raise_for_status()
+    return resp.json().get("results", [])
+
+
+def format_results(results: list[dict], query: str) -> str:
+    """把网页结果整理成带编号、标题、网址和摘要的文字。"""
+    if not results:
+        return f"没有搜到与「{query}」相关的网页。可以换个关键词再搜一次；仍然没有的话，如实告诉用户。"
+    parts = [f"[{i}] {r['title']}\n网址：{r['url']}\n{r['content']}" for i, r in enumerate(results, 1)]
+    return "\n\n".join(parts)
 
 
 @tool(WebSearchArgs)
 async def web_search(args: WebSearchArgs) -> str:
-    """调用 Tavily 搜索，把网页结果整理成带编号、标题、网址和摘要的文字。
+    """调用 Tavily 搜索全网。出错了不自己 try/except：重试由 fetch_results 负责，最终失败交给 run_tool。"""
+    return format_results(await fetch_results(args.query), args.query)
 
-    和 search_tidb_docs 一样不自己 try/except：出错了让异常抛出去，由 run_tool 接住。
-    （Tavily 的常见错误码：401 key 不对、429 请求太频繁、432 免费额度用完、500 对方出错。
-      第 5 步会用到：其中哪些值得重试？）
-    """
-    async with make_client() as client:
-        resp = await client.post("/search", json={"query": args.query, "max_results": MAX_RESULTS})
-        resp.raise_for_status()
-    results = resp.json().get("results", [])
-    if not results:
-        return f"没有搜到与「{args.query}」相关的网页。可以换个关键词再搜一次；仍然没有的话，如实告诉用户。"
-    parts = [f"[{i}] {r['title']}\n网址：{r['url']}\n{r['content']}" for i, r in enumerate(results, 1)]
-    return "\n\n".join(parts)
+
+async def search_official_site(query: str) -> str:
+    """降级专用（普通函数，没有 @tool，LLM 看不到它）：只在 TiDB 官网里搜。给 search_tidb_docs 当备胎。"""
+    return format_results(await fetch_results(query, include_domains=[TIDB_OFFICIAL_SITE]), query)
