@@ -9,6 +9,8 @@ class Settings(BaseSettings):
     max_agent_steps: int = 8
     rag_base_url: str = "http://127.0.0.1:8001"   # TiDB 文档检索服务（tidb-doc-assistant 的 /search）
     tavily_api_key: str                            # 网页搜索（tavily.com），没有就启动失败（fail fast）
+    # PostgreSQL（D4）：docker 里的 agent-pg 容器。格式：驱动://用户名:密码@地址:端口/库名
+    database_url: str = "postgresql+asyncpg://agent:agent@127.0.0.1:5432/agent"
 
 @lru_cache
 def get_settings() -> Settings:
