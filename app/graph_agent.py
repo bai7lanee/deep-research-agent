@@ -70,10 +70,8 @@ def build_graph(client: AsyncOpenAI, model: str, max_steps: int, checkpointer=No
     tools = [tool_schema(t) for t in TOOLS.values()]   # 工具清单（菜单），和手写版一样
 
     async def llm_node(state: AgentState) -> dict:
-        """TODO：问一次 LLM（带工具清单），把回复追加进 messages，steps 加 1。
+        """问一次 LLM（带工具清单），把回复追加进 messages，steps 加 1。
 
-        提示：调用方式和手写版一模一样；回复对象怎么变成字典？手写版里有现成的函数。
-        想一想：改单里 messages 那格放的是【整本】还是【只有新的那一条】？
         """
         resp = await client.chat.completions.create(model=model, 
                                                     messages=state["messages"],
@@ -83,13 +81,8 @@ def build_graph(client: AsyncOpenAI, model: str, max_steps: int, checkpointer=No
         return {"messages": msg, "steps": steps}
 
     async def tools_node(state: AgentState) -> dict:
-        """TODO：执行最后一条消息里的所有纸条，每张纸条：计时、run_tool、做 ToolLog、做一条 tool 消息。
+        """执行最后一条消息里的所有纸条，每张纸条：计时、run_tool、做 ToolLog、做一条 tool 消息。
 
-        提示：
-          - 纸条在哪？托盘上最后一条消息的 "tool_calls" 里
-          - ⚠️ 托盘上的纸条是 assistant_to_dict 造出来的。它是【字典】还是【对象】？
-            手写版里写的是 call.function.name，这里还能照抄吗？（热身题 3）
-          - 先用两个空容器（一个列表、一个字典）把这一轮的新消息、新日志攒起来，最后一起放进改单
         """
         messages = []
         tool_logs = {}
@@ -114,12 +107,9 @@ def build_graph(client: AsyncOpenAI, model: str, max_steps: int, checkpointer=No
 
 
     async def fallback_node(state: AgentState) -> dict:
-        """TODO：保险丝断了。追加兜底提示 FALLBACK_HINT（一条 user 消息），再问一次 LLM（【不带】工具清单），
+        """保险丝断了。追加兜底提示 FALLBACK_HINT（一条 user 消息），再问一次 LLM（【不带】工具清单），
         回答末尾加上 FALLBACK_NOTE，作为一条 assistant 消息。
 
-        提示：手写版是先 messages.append(提示) 再问 LLM。但工位不能直接改托盘 ——
-              那就先在本地拼一个"托盘上的消息 + 提示"的新列表拿去问 LLM，
-              然后改单里放【两条】新消息：提示 和 最终回答（顺序要和手写版一致）。
         """
         messages = [{"role": "user", "content": FALLBACK_HINT}]
         resp = await client.chat.completions.create(model=model, 
@@ -130,7 +120,7 @@ def build_graph(client: AsyncOpenAI, model: str, max_steps: int, checkpointer=No
         return {"messages": messages}
 
     def route_after_llm(state: AgentState) -> str:
-        """TODO：分拣员 ①。llm 工位刚干完：最后一条消息有纸条 → 返回 "tools"；没有 → 返回 END。
+        """分拣员 ①。llm 工位刚干完：最后一条消息有纸条 → 返回 "tools"；没有 → 返回 END。
 
         提示：没有纸条时，那条字典里可能根本没有 "tool_calls" 这个键（看 assistant_to_dict）。
               用 ["键"] 取会报 KeyError，用什么取不会报错？（save_run 里用过）
@@ -140,7 +130,7 @@ def build_graph(client: AsyncOpenAI, model: str, max_steps: int, checkpointer=No
         return "tools"
 
     def route_after_tools(state: AgentState) -> str:
-        """TODO：分拣员 ②。tools 工位刚干完：步数用完 → 返回 "fallback"；没用完 → 返回 "llm"。
+        """分拣员 ②。tools 工位刚干完：步数用完 → 返回 "fallback"；没用完 → 返回 "llm"。
 
         提示：用你在问 3 里走过的 max_steps=1 的例子检查一下："用完"是 > 还是 >=？
         """
