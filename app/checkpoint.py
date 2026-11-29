@@ -85,19 +85,61 @@ def turn_input(question: str, is_new_thread: bool) -> dict:
     }
 
 
+# ═══════════════════════ 你来写：只交出这一轮新增的部分（D5 遗留 C） ═══════════════════════
+
+
+def this_turn(before: dict, final: dict) -> AgentRun:
+    """TODO：根据【开跑前】和【跑完后】两个托盘，做出只包含这一轮内容的 AgentRun。
+
+    before：这一轮开跑前、读档恢复出来的托盘（新对话时是空字典 {}）
+    final： 这一轮跑完后的托盘（整本历史：之前所有轮 + 这一轮）
+
+    返回的 AgentRun 三格：
+      answer     这一轮的最终回答
+      messages   只要这一轮新增的消息（第一轮会带上 system，没关系，save_run 会跳过它）
+      tool_logs  只要这一轮新增的消息里，那些纸条对应的日志
+
+    为什么：save_run 拿到什么就存什么。交整本历史，前几轮的消息和工具日志就会被重复写进账本。
+
+    提示：
+      - messages 是"只追加"的格子：之前的消息永远排在前面、一条不少、顺序不变。
+        那么"这一轮新增的"在 final["messages"] 的什么位置？用 before 能算出从第几条开始吗？
+      - 新对话 before 是 {}，取 before["messages"] 会 KeyError（save_run 里用过的那个办法）
+      - tool_logs 是"合并"的格子，开跑前就有的旧日志清不掉。
+        想想 save_run 是怎么找日志的（热身问 2）：只认【消息里写着的纸条编号】。
+        纸条编号是 LLM 给的，不保证每轮都不一样 —— 编号撞车时，"before 里没有的才算新的"这种判断会出错。
+      - 纸条在 assistant 消息的哪个键里、编号在哪个键里？（D5 混淆过的点）
+    """
+    start = len(before.get("messages", []))
+    new_messages = final["messages"][start:]
+
+    ids = []
+    for message in new_messages:
+        call_id = message.get("tool_call_id")
+        if call_id:
+            ids.append(call_id)
+
+    tool_logs = {}
+    for call_id in ids:
+        tool_logs[call_id] = final["tool_logs"][call_id]
+        
+    answer = new_messages[-1]["content"]
+    return AgentRun(answer=answer, messages=new_messages, tool_logs=tool_logs)
+
+
 # ═══════════════════════ 脚手架：跑一轮 ═══════════════════════
 
 
 async def run_graph_turn(
     question: str, thread_id: str, client: AsyncOpenAI, model: str, max_steps: int, checkpointer
 ) -> AgentRun:
-    """在 thread_id 这条对话上跑一轮。返回的 AgentRun 里，messages 是【读档后的整本历史】（问 4 的坑，D6 再处理）。"""
+    """在 thread_id 这条对话上跑一轮。返回的 AgentRun 只包含【这一轮新增】的消息和工具日志（this_turn）。"""
     app = build_graph(client, model, max_steps, checkpointer=checkpointer)
     config = {"configurable": {"thread_id": thread_id}, "recursion_limit": recursion_limit(max_steps)}
     snapshot = await app.aget_state(config)          # 看看这个槽位有没有存档：没有的话 values 是空字典 {}
     is_new_thread = not snapshot.values
     final = await app.ainvoke(turn_input(question, is_new_thread), config)
-    return AgentRun(answer=final["messages"][-1]["content"], messages=final["messages"], tool_logs=final["tool_logs"])
+    return this_turn(snapshot.values, final)
 
 
 async def count_snapshots(app, thread_id: str) -> int:
@@ -125,9 +167,9 @@ async def _main() -> None:
         n = await count_snapshots(app, thread_id)
 
     print(run.answer)
-    print(f"\n[存档] thread_id={thread_id}，托盘上现在有 {len(run.messages)} 条消息、"
+    print(f"\n[存档] thread_id={thread_id}，这一轮新增 {len(run.messages)} 条消息、"
           f"{len(run.tool_logs)} 条工具日志，这条对话累计 {n} 张存档")
-    print("[角色] " + " ".join(m["role"] for m in run.messages))
+    print("[这一轮的角色] " + " ".join(m["role"] for m in run.messages))
 
 
 if __name__ == "__main__":
