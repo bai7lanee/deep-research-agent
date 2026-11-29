@@ -135,7 +135,7 @@ FALLBACK_NOTE = "\n\n（提示：工具调用步数已用完，以上回答可�
 
 
 def assistant_to_dict(msg: Any) -> dict:
-    """（已写好）把 LLM 的回复对象转成能追加进 messages 的字典。"""
+    """把 LLM 的回复对象转成能追加进 messages 的字典。"""
     d: dict = {"role": "assistant", "content": msg.content}
     if msg.tool_calls:
         d["tool_calls"] = [
@@ -155,12 +155,9 @@ def assistant_to_dict(msg: Any) -> dict:
 async def run_agent_detailed(question: str, client: AsyncOpenAI, model: str, max_steps: int = 8) -> AgentRun:
     """ReAct 循环。返回完整记录 AgentRun（回答 + 整本 messages + 工具日志）。
 
-    TODO（D4·你来改，三处）：
-      1. 每次 run_tool 前后计时（time.perf_counter() 返回"秒"，带小数），
-         算出毫秒数，连同状态（classify_status）一起做成 ToolLog，存进 tool_logs[纸条编号]
-      2. 两个 return 都改成 return AgentRun(...)
-      3. 兜底出口：现在最后那次 LLM 的回答没有追加进 messages，落库时会丢。把它作为一条
-         {"role": "assistant", "content": ...} 追加进去（content 用加了 FALLBACK_NOTE 的最终回答）
+    - 每次调用工具都计时，连同状态（classify_status）做成 ToolLog，存进 tool_logs[纸条编号]（D4）
+    - 保险丝断了走兜底：兜底提示只临时拼给 LLM，不进 messages；
+      兜底回答（末尾加 FALLBACK_NOTE）作为一条 assistant 消息追加进 messages（D4、D5 遗留 A）
     """
     messages: list[dict] = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -200,9 +197,9 @@ async def run_agent_detailed(question: str, client: AsyncOpenAI, model: str, max
             print(f"[Step {step+1}] 调用工具 {tool_name}({tool_args}) -> {result}")
             messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
     
-    # 保险丝断了，追加兜底提示，再问一次 LLM
-    messages.append({"role": "user", "content": FALLBACK_HINT})
-    resp = await client.chat.completions.create(model=model, messages=messages)
+    # 保险丝断了，临时拼上兜底提示，再问一次 LLM
+    hint = [{"role": "user", "content": FALLBACK_HINT}]
+    resp = await client.chat.completions.create(model=model, messages=messages + hint)
     # 在兜底回答的末尾加上 FALLBACK_NOTE
     final = resp.choices[0].message.content + FALLBACK_NOTE
     messages.append({"role": "assistant", "content": final})

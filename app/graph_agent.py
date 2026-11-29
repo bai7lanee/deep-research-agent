@@ -107,16 +107,16 @@ def build_graph(client: AsyncOpenAI, model: str, max_steps: int, checkpointer=No
 
 
     async def fallback_node(state: AgentState) -> dict:
-        """保险丝断了。追加兜底提示 FALLBACK_HINT（一条 user 消息），再问一次 LLM（【不带】工具清单），
+        """保险丝断了。临时拼上兜底提示 FALLBACK_HINT（一条 user 消息），再问一次 LLM（【不带】工具清单），
         回答末尾加上 FALLBACK_NOTE，作为一条 assistant 消息。
 
         """
-        messages = [{"role": "user", "content": FALLBACK_HINT}]
+        hint = [{"role": "user", "content": FALLBACK_HINT}]
         resp = await client.chat.completions.create(model=model, 
-                                                    messages=state["messages"] + messages)
+                                                    messages=state["messages"] + hint)
         # 在兜底回答的末尾加上 FALLBACK_NOTE
         final = resp.choices[0].message.content + FALLBACK_NOTE
-        messages.append({"role": "assistant", "content": final})
+        messages=[{"role": "assistant", "content": final}]
         return {"messages": messages}
 
     def route_after_llm(state: AgentState) -> str:

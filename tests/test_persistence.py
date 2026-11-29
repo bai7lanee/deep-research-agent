@@ -99,6 +99,7 @@ def test_fallback_answer_appended_to_messages():
     run = run_detailed(FakeClient(always_note), max_steps=2)
     assert run.answer == "兜底回答" + FALLBACK_NOTE
     assert run.messages[-1] == {"role": "assistant", "content": run.answer}, "兜底回答也要追加进 messages，否则落库会丢"
+    assert run.messages[-2]["role"] == "tool", "D5 遗留 A：兜底提示只发给 LLM，不留在 messages 里"
     assert set(run.tool_logs) == {"c1", "c2"}
 
 
@@ -177,3 +178,28 @@ def test_all_or_nothing(tmp_path):
         return await count(sm, Conversation), await count(sm, Message), await count(sm, ToolCall)
 
     assert asyncio.run(go()) == (0, 0, 0), "只能在最后 commit 一次；中途 commit 会留下半轮对话"
+
+
+# ─────────────── D5 遗留 B：reasoning_content 落库 ───────────────
+
+
+def test_save_reasoning_content(tmp_path):
+    """DeepSeek 思考模式下，assistant 消息会带 reasoning_content（思考过程），要原样存进 messages 表。
+    没有思考过程的消息（user、tool、普通 assistant），这一列是空的。"""
+    sm = make_test_db(tmp_path / "t.db")
+    run = sample_run()
+    run.messages[2]["reasoning_content"] = "用户问区别，先查 TiDB 文档，再搜 MySQL"   # 写纸条那条
+    run.messages[-1]["reasoning_content"] = "两边资料都齐了，整理成对比"             # 最终回答那条
+
+    async def go():
+        await save(sm, run)
+        return await all_rows(sm, Message)
+
+    msgs = asyncio.run(go())
+    assert [m.reasoning_content for m in msgs] == [
+        None,
+        "用户问区别，先查 TiDB 文档，再搜 MySQL",
+        None,
+        None,
+        "两边资料都齐了，整理成对比",
+    ]

@@ -28,6 +28,7 @@ class Message(Base):
     content: Mapped[str | None] = mapped_column(Text)
     tool_call_id: Mapped[str | None] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    reasoning_content: Mapped[str | None] = mapped_column(Text)
 
 
 class ToolCall(Base):

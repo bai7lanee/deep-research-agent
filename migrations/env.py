@@ -27,6 +27,17 @@ target_metadata = Base.metadata
 config.set_main_option("sqlalchemy.url", get_settings().database_url)
 # ────────────────────────────────────────────────────────────────────
 
+# ── D5 遗留 B（脚手架）：只管我们自己的表 ───────────────────────────
+# 同一个库里还住着存档员（LangGraph checkpointer）自己建的 4 张表：checkpoints、checkpoint_blobs、
+# checkpoint_writes、checkpoint_migrations。它们不在 models.py 里，autogenerate 一对比，
+# 会以为"设计图上没有 = 该拆掉"，生成 drop_table，一执行存档就全没了。
+# 这个过滤器告诉 Alembic：models.py 里没有的表，当它不存在，既不建也不拆。
+def include_name(name, type_, parent_names) -> bool:
+    if type_ == "table":
+        return name in target_metadata.tables
+    return True
+# ────────────────────────────────────────────────────────────────────
+
 # other values from the config, defined by the needs of env.py,
 # can be acquired:
 # my_important_option = config.get_main_option("my_important_option")
@@ -49,6 +60,7 @@ def run_migrations_offline() -> None:
     context.configure(
         url=url,
         target_metadata=target_metadata,
+        include_name=include_name,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
     )
@@ -58,7 +70,7 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection: Connection) -> None:
-    context.configure(connection=connection, target_metadata=target_metadata)
+    context.configure(connection=connection, target_metadata=target_metadata, include_name=include_name)
 
     with context.begin_transaction():
         context.run_migrations()

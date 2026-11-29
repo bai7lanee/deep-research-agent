@@ -126,8 +126,13 @@ def test_fuse_and_fallback(max_steps):
     assert_same(*out)
     assert len(graph_fake.calls) == max_steps + 1, f"{max_steps} 步 + 1 次兜底"
     assert graph.answer == "兜底总结" + FALLBACK_NOTE
-    assert graph.messages[-2] == {"role": "user", "content": FALLBACK_HINT}, \
-        "和手写版一样：兜底提示要作为一条 user 消息留在 messages 里（D6 再统一改）"
+    # D5 遗留 A：兜底提示只"说给 LLM 听"，不进托盘（否则会被存档、落库，看起来像用户说的）
+    assert graph_fake.calls[-1]["messages"][-1] == {"role": "user", "content": FALLBACK_HINT}, \
+        "兜底那次问 LLM 时，发出去的最后一条仍然要是兜底提示"
+    assert all(m.get("content") != FALLBACK_HINT for m in graph.messages), \
+        "兜底提示不能留在最终的 messages 里"
+    assert [m["role"] for m in graph.messages[-2:]] == ["tool", "assistant"], \
+        "最后应该是：最后一条工具结果 → 兜底回答，中间没有别的"
 
 
 def test_big_max_steps_does_not_hit_langgraph_limit():

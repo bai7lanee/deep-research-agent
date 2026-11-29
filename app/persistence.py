@@ -41,7 +41,8 @@ async def save_run(session: AsyncSession, run: AgentRun, conversation_id: int | 
        m = Message(conversation_id=conversation_id, 
                    role=message["role"], 
                    content=message.get("content"), 
-                   tool_call_id=message.get("tool_call_id")
+                   tool_call_id=message.get("tool_call_id"),
+                   reasoning_content=message.get("reasoning_content")
                    )
        session.add(m)
        if message.get("tool_calls"):
