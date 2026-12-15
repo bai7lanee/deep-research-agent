@@ -30,15 +30,50 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="DeepResearch Agent", lifespan=lifespan)
 
+
 @app.get("/health")
 async def health(settings: Settings = Depends(get_settings)):
     return {"status": "ok", "model": settings.deepseek_model}
+
+
+async def get_conversation_id(
+    req: ChatRequest, session: AsyncSession = Depends(get_session)
+) -> int:
+    """TODO（D6-1·你来写）：把 /chat 前半段（查会话在不在 → 404；没传就造一个并 flush）搬到这里，返回会话编号。
+    写好后 /chat 和 /chat/stream 都用 Depends(get_conversation_id) 拿编号，/chat 里那段就可以删了。
+
+    为什么要搬进依赖，而不是在 chat_stream 里直接写？
+      流式接口一旦开始 yield，状态码 200 和响应头就已经发出去了 —— 就像外卖 App 已经显示"商家已接单"，
+      这时再发现"店不存在"，已经没法改口成 404。（实测：在生成器里 raise HTTPException(404)，前端收到的是 200 + 空内容。）
+      依赖在接口函数开始之前就跑完，这里 raise 的 404 能正常送到前端。
+
+    小知识：同一个请求里，接口和它的依赖都写了 Depends(get_session)，拿到的是【同一个】session（FastAPI 会缓存），
+            所以这里 flush 的会话，和接口里 save_run 用的是同一笔没结账的账。
+    """
+    # 先查会话在不在，不在就 404，免得白跑一遍 Agent 再在落库时撞外键
+    if (
+        req.conversation_id is not None
+        and await session.get(Conversation, req.conversation_id) is None
+    ):
+        raise HTTPException(
+            status_code=404, detail=f"会话 {req.conversation_id} 不存在"
+        )
+
+    conversation_id = req.conversation_id
+    if conversation_id is None:
+        conversation = Conversation()
+        session.add(conversation)
+        await session.flush()
+        conversation_id = conversation.id
+    return conversation_id
+
 
 @app.post("/chat", response_model=ChatResponse)
 async def chat(
     req: ChatRequest,
     agent: Agent = Depends(get_agent),
     session: AsyncSession = Depends(get_session),
+    conversation_id: int = Depends(get_conversation_id),
 ):
     """TODO（D5 遗留 D·你来写）：换成图版 + 存档员，用会话编号当 thread_id。
 
@@ -54,16 +89,21 @@ async def chat(
       假如 Agent 跑到一半出错了（比如 LLM 超时），你希望账本里留下一个"有会话、没消息"的空壳吗？
       回忆 D4：flush 是"先拿到编号、还没结账"，commit 是"结账"。请求出错时，没结账的东西会怎样？
     """
-    # 先查会话在不在，不在就 404，免得白跑一遍 Agent 再在落库时撞外键
-    if req.conversation_id is not None and await session.get(Conversation, req.conversation_id) is None:
-        raise HTTPException(status_code=404, detail=f"会话 {req.conversation_id} 不存在")
+    # # 先查会话在不在，不在就 404，免得白跑一遍 Agent 再在落库时撞外键
+    # if (
+    #     req.conversation_id is not None
+    #     and await session.get(Conversation, req.conversation_id) is None
+    # ):
+    #     raise HTTPException(
+    #         status_code=404, detail=f"会话 {req.conversation_id} 不存在"
+    #     )
 
-    conversation_id = req.conversation_id
-    if conversation_id is None:
-        conversation = Conversation()
-        session.add(conversation)
-        await session.flush()
-        conversation_id = conversation.id
+    # conversation_id = req.conversation_id
+    # if conversation_id is None:
+    #     conversation = Conversation()
+    #     session.add(conversation)
+    #     await session.flush()
+    #     conversation_id = conversation.id
 
     run = await agent(req.message, str(conversation_id))
     await save_run(session, run, conversation_id)
@@ -71,21 +111,6 @@ async def chat(
 
 
 # ═══════════════════════ D6-1：流式接口 ═══════════════════════
-
-
-async def get_conversation_id(req: ChatRequest, session: AsyncSession = Depends(get_session)) -> int:
-    """TODO（D6-1·你来写）：把 /chat 前半段（查会话在不在 → 404；没传就造一个并 flush）搬到这里，返回会话编号。
-    写好后 /chat 和 /chat/stream 都用 Depends(get_conversation_id) 拿编号，/chat 里那段就可以删了。
-
-    为什么要搬进依赖，而不是在 chat_stream 里直接写？
-      流式接口一旦开始 yield，状态码 200 和响应头就已经发出去了 —— 就像外卖 App 已经显示"商家已接单"，
-      这时再发现"店不存在"，已经没法改口成 404。（实测：在生成器里 raise HTTPException(404)，前端收到的是 200 + 空内容。）
-      依赖在接口函数开始之前就跑完，这里 raise 的 404 能正常送到前端。
-
-    小知识：同一个请求里，接口和它的依赖都写了 Depends(get_session)，拿到的是【同一个】session（FastAPI 会缓存），
-            所以这里 flush 的会话，和接口里 save_run 用的是同一笔没结账的账。
-    """
-    raise NotImplementedError
 
 
 @app.post("/chat/stream", response_class=EventSourceResponse)
@@ -106,5 +131,15 @@ async def chat_stream(
       except Exception as e 时 yield 一条 event="error" 的事件，data={"message": str(e)}，让前端知道出事了。
       没 commit 的会话会怎样？（和 /chat 出错时一样，回忆 D5 的 flush vs commit）
     """
-    raise NotImplementedError
-    yield  # （脚手架）有这一行，Python 才把它当成生成器；写完后删掉
+    try:
+        async for kind, item in agent(req.message, str(conversation_id)):
+            if kind == "step":
+                yield ServerSentEvent(data=item, event="step")
+            elif kind == "done":
+                await save_run(session, item, conversation_id)
+                yield ServerSentEvent(
+                    data={"answer": item.answer, "conversation_id": conversation_id},
+                    event="done",
+                )
+    except Exception as e:
+        yield ServerSentEvent(data={"message": str(e)}, event="error")
