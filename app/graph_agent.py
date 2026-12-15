@@ -48,6 +48,7 @@ class AgentState(TypedDict):
     写法：  格子名: Annotated[类型, 放法]     （覆盖的格子不用 Annotated，直接写类型）
     放法：  operator.add（列表相加）、operator.or_（字典合并）
     """
+
     messages: Annotated[list[dict], operator.add]
     tool_logs: Annotated[dict[str, ToolLog], operator.or_]
     steps: int
@@ -67,23 +68,19 @@ def build_graph(client: AsyncOpenAI, model: str, max_steps: int, checkpointer=No
     工位的规矩：收到 state（托盘，像字典一样用 state["格子名"] 读），
                返回一个 dict（改单），只写【要改的格子】和【新的东西】，不要把整个托盘交回去。
     """
-    tools = [tool_schema(t) for t in TOOLS.values()]   # 工具清单（菜单），和手写版一样
+    tools = [tool_schema(t) for t in TOOLS.values()]  # 工具清单（菜单），和手写版一样
 
     async def llm_node(state: AgentState) -> dict:
-        """问一次 LLM（带工具清单），把回复追加进 messages，steps 加 1。
-
-        """
-        resp = await client.chat.completions.create(model=model, 
-                                                    messages=state["messages"],
-                                                    tools=tools)
+        """问一次 LLM（带工具清单），把回复追加进 messages，steps 加 1。"""
+        resp = await client.chat.completions.create(
+            model=model, messages=state["messages"], tools=tools
+        )
         msg = [assistant_to_dict(resp.choices[0].message)]
         steps = state["steps"] + 1
         return {"messages": msg, "steps": steps}
 
     async def tools_node(state: AgentState) -> dict:
-        """执行最后一条消息里的所有纸条，每张纸条：计时、run_tool、做 ToolLog、做一条 tool 消息。
-
-        """
+        """执行最后一条消息里的所有纸条，每张纸条：计时、run_tool、做 ToolLog、做一条 tool 消息。"""
         messages = []
         tool_logs = {}
         for call in state["messages"][-1]["tool_calls"]:
@@ -94,17 +91,19 @@ def build_graph(client: AsyncOpenAI, model: str, max_steps: int, checkpointer=No
             result = await run_tool(tool_name, tool_args)
             end = time.perf_counter()
             tool_log = ToolLog(
-                llm_call_id=call["id"], 
-                tool_name=tool_name, 
-                arguments=tool_args, 
-                result=result, 
-                status=classify_status(result), 
-                duration_ms=int((end-start) * 1000))
-                        
-            tool_logs[call["id"]] = tool_log
-            messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
-        return {"messages": messages, "tool_logs": tool_logs}
+                llm_call_id=call["id"],
+                tool_name=tool_name,
+                arguments=tool_args,
+                result=result,
+                status=classify_status(result),
+                duration_ms=int((end - start) * 1000),
+            )
 
+            tool_logs[call["id"]] = tool_log
+            messages.append(
+                {"role": "tool", "tool_call_id": call["id"], "content": result}
+            )
+        return {"messages": messages, "tool_logs": tool_logs}
 
     async def fallback_node(state: AgentState) -> dict:
         """保险丝断了。临时拼上兜底提示 FALLBACK_HINT（一条 user 消息），再问一次 LLM（【不带】工具清单），
@@ -112,11 +111,12 @@ def build_graph(client: AsyncOpenAI, model: str, max_steps: int, checkpointer=No
 
         """
         hint = [{"role": "user", "content": FALLBACK_HINT}]
-        resp = await client.chat.completions.create(model=model, 
-                                                    messages=state["messages"] + hint)
+        resp = await client.chat.completions.create(
+            model=model, messages=state["messages"] + hint
+        )
         # 在兜底回答的末尾加上 FALLBACK_NOTE
         final = resp.choices[0].message.content + FALLBACK_NOTE
-        messages=[{"role": "assistant", "content": final}]
+        messages = [{"role": "assistant", "content": final}]
         return {"messages": messages}
 
     def route_after_llm(state: AgentState) -> str:
@@ -130,12 +130,9 @@ def build_graph(client: AsyncOpenAI, model: str, max_steps: int, checkpointer=No
         return "tools"
 
     def route_after_tools(state: AgentState) -> str:
-        """分拣员 ②。tools 工位刚干完：步数用完 → 返回 "fallback"；没用完 → 返回 "llm"。
-
-        提示：用你在问 3 里走过的 max_steps=1 的例子检查一下："用完"是 > 还是 >=？
-        """
+        """分拣员 ②。tools 工位刚干完：步数用完 → 返回 "fallback"；没用完 → 返回 "llm"。"""
         if state["steps"] >= max_steps:
-            return "fallback" 
+            return "fallback"
         return "llm"
 
     graph = StateGraph(AgentState)
@@ -176,10 +173,14 @@ def initial_state(question: str) -> AgentState:
     }
 
 
-async def run_graph_detailed(question: str, client: AsyncOpenAI, model: str, max_steps: int = 8) -> AgentRun:
+async def run_graph_detailed(
+    question: str, client: AsyncOpenAI, model: str, max_steps: int = 8
+) -> AgentRun:
     """和 run_agent_detailed 同样的签名、同样的返回值，所以 save_run、/chat 一行都不用改。"""
     app = build_graph(client, model, max_steps)
-    final = await app.ainvoke(initial_state(question), {"recursion_limit": recursion_limit(max_steps)})
+    final = await app.ainvoke(
+        initial_state(question), {"recursion_limit": recursion_limit(max_steps)}
+    )
     return AgentRun(
         answer=final["messages"][-1]["content"],
         messages=final["messages"],
@@ -195,9 +196,13 @@ async def _main() -> None:
     s = get_settings()
     client = AsyncOpenAI(api_key=s.deepseek_api_key, base_url=s.deepseek_base_url)
     question = " ".join(sys.argv[1:]) or "现在几点？顺便算一下 23*47。"
-    run = await run_graph_detailed(question, client, s.deepseek_model, s.max_agent_steps)
+    run = await run_graph_detailed(
+        question, client, s.deepseek_model, s.max_agent_steps
+    )
     for log in run.tool_logs.values():
-        print(f"[工具] {log.tool_name}({log.arguments}) {log.status} {log.duration_ms}ms -> {log.result[:100]}")
+        print(
+            f"[工具] {log.tool_name}({log.arguments}) {log.status} {log.duration_ms}ms -> {log.result[:100]}"
+        )
     print(run.answer)
 
 

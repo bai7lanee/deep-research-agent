@@ -42,15 +42,15 @@ def tool_schema(tool: Tool) -> dict:
       - description：参数模型的 docstring 在 tool.args_model.__doc__
       - parameters：第 2 节讲的那个方法
     """
-    
+
     return {
-                "type": "function",
-                "function": {
-                    "name": tool.name,          # 工具名
-                    "description": tool.args_model.__doc__,   # 给 LLM 看的说明
-                    "parameters": tool.args_model.model_json_schema(),    # JSON Schema
-                },
-            }
+        "type": "function",
+        "function": {
+            "name": tool.name,  # 工具名
+            "description": tool.args_model.__doc__,  # 给 LLM 看的说明
+            "parameters": tool.args_model.model_json_schema(),  # JSON Schema
+        },
+    }
 
 
 # ═══════════════════════ 第 2 部分：执行一张纸条 ═══════════════════════
@@ -75,11 +75,10 @@ async def run_tool(name: str, arguments: str) -> str:
     tool = TOOLS[name]
 
     try:
-        
         args = tool.args_model.model_validate_json(arguments)
     except ValidationError as e:
         return f"错误：参数格式不正确 - {e}"
-    
+
     try:
         if inspect.iscoroutinefunction(tool.func):
             return await tool.func(args)
@@ -98,21 +97,23 @@ async def run_tool(name: str, arguments: str) -> str:
 class ToolLog:
     """一次工具调用的日志，对应 tool_calls 表的一行（message_id 由 save_run 落库时再填）。"""
 
-    llm_call_id: str   # LLM 给这张纸条的编号 call_xxx
+    llm_call_id: str  # LLM 给这张纸条的编号 call_xxx
     tool_name: str
-    arguments: str     # LLM 写的原始 JSON 字符串
-    result: str        # run_tool 返回的文字
-    status: str        # "ok" / "error" / "degraded"，由 classify_status 判断
-    duration_ms: int   # 耗时（毫秒）
+    arguments: str  # LLM 写的原始 JSON 字符串
+    result: str  # run_tool 返回的文字
+    status: str  # "ok" / "error" / "degraded"，由 classify_status 判断
+    duration_ms: int  # 耗时（毫秒）
 
 
 @dataclass
 class AgentRun:
     """run_agent_detailed 的返回值。"""
 
-    answer: str                                                    # 最终给用户的回答
-    messages: list[dict]                                           # 整本 messages（第 0 条是 system）
-    tool_logs: dict[str, ToolLog] = field(default_factory=dict)    # key = llm_call_id，方便 save_run 按纸条编号查
+    answer: str  # 最终给用户的回答
+    messages: list[dict]  # 整本 messages（第 0 条是 system）
+    tool_logs: dict[str, ToolLog] = field(
+        default_factory=dict
+    )  # key = llm_call_id，方便 save_run 按纸条编号查
 
 
 def classify_status(result: str) -> str:
@@ -142,7 +143,10 @@ def assistant_to_dict(msg: Any) -> dict:
             {
                 "id": c.id,
                 "type": "function",
-                "function": {"name": c.function.name, "arguments": c.function.arguments},
+                "function": {
+                    "name": c.function.name,
+                    "arguments": c.function.arguments,
+                },
             }
             for c in msg.tool_calls
         ]
@@ -152,7 +156,9 @@ def assistant_to_dict(msg: Any) -> dict:
     return d
 
 
-async def run_agent_detailed(question: str, client: AsyncOpenAI, model: str, max_steps: int = 8) -> AgentRun:
+async def run_agent_detailed(
+    question: str, client: AsyncOpenAI, model: str, max_steps: int = 8
+) -> AgentRun:
     """ReAct 循环。返回完整记录 AgentRun（回答 + 整本 messages + 工具日志）。
 
     - 每次调用工具都计时，连同状态（classify_status）做成 ToolLog，存进 tool_logs[纸条编号]（D4）
@@ -167,7 +173,9 @@ async def run_agent_detailed(question: str, client: AsyncOpenAI, model: str, max
 
     tool_logs = {}
     for step in range(max_steps):
-        resp = await client.chat.completions.create(model=model, messages=messages, tools=tools)
+        resp = await client.chat.completions.create(
+            model=model, messages=messages, tools=tools
+        )
         msg = resp.choices[0].message
         messages.append(assistant_to_dict(msg))
 
@@ -175,7 +183,6 @@ async def run_agent_detailed(question: str, client: AsyncOpenAI, model: str, max
             # 没有纸条了，直接返回 LLM 的回答
             return AgentRun(msg.content, messages, tool_logs)
 
-        
         for call in msg.tool_calls:
             tool_name = call.function.name
             tool_args = call.function.arguments
@@ -184,32 +191,33 @@ async def run_agent_detailed(question: str, client: AsyncOpenAI, model: str, max
             result = await run_tool(tool_name, tool_args)
             end = time.perf_counter()
             tool_log = ToolLog(
-                llm_call_id=call.id, 
-                tool_name=tool_name, 
-                arguments=tool_args, 
-                result=result, 
-                status=classify_status(result), 
-                duration_ms=int((end-start) * 1000)
-                )
-            
+                llm_call_id=call.id,
+                tool_name=tool_name,
+                arguments=tool_args,
+                result=result,
+                status=classify_status(result),
+                duration_ms=int((end - start) * 1000),
+            )
+
             tool_logs[call.id] = tool_log
-            
-            print(f"[Step {step+1}] 调用工具 {tool_name}({tool_args}) -> {result}")
-            messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
-    
+
+            print(f"[Step {step + 1}] 调用工具 {tool_name}({tool_args}) -> {result}")
+            messages.append(
+                {"role": "tool", "tool_call_id": call.id, "content": result}
+            )
+
     # 保险丝断了，临时拼上兜底提示，再问一次 LLM
     hint = [{"role": "user", "content": FALLBACK_HINT}]
     resp = await client.chat.completions.create(model=model, messages=messages + hint)
     # 在兜底回答的末尾加上 FALLBACK_NOTE
     final = resp.choices[0].message.content + FALLBACK_NOTE
     messages.append({"role": "assistant", "content": final})
-    return AgentRun(answer=final,
-                    messages=messages, 
-                    tool_logs=tool_logs
-                    )
+    return AgentRun(answer=final, messages=messages, tool_logs=tool_logs)
 
 
-async def run_agent(question: str, client: AsyncOpenAI, model: str, max_steps: int = 8) -> str:
+async def run_agent(
+    question: str, client: AsyncOpenAI, model: str, max_steps: int = 8
+) -> str:
     """（脚手架）只要回答、不要记录时用这个。D2 的测试和命令行试跑都走这里。"""
     run = await run_agent_detailed(question, client, model, max_steps)
     return run.answer

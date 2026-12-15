@@ -4,8 +4,9 @@ D5 遗留 D：/chat 从手写版换成【图版 + 存档员】。Agent 现在要
 和 D1 一样：接口通过 Depends(get_agent) 拿到 Agent，测试时用 dependency_overrides 换成假的。
 """
 
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from functools import lru_cache
+from typing import Any
 
 from fastapi import Depends, Request
 from openai import AsyncOpenAI
@@ -13,8 +14,10 @@ from openai import AsyncOpenAI
 from app.agent_core import AgentRun
 from app.checkpoint import run_graph_turn
 from app.config import get_settings
+from app.stream import run_graph_turn_stream
 
 Agent = Callable[[str, str], Awaitable[AgentRun]]   # "给一个问题 + thread_id，异步返回这一轮的 AgentRun"的函数
+StreamAgent = Callable[[str, str], AsyncIterator[tuple[str, Any]]]   # D6：同样两个参数，边跑边吐 ("step", 事件) / ("done", AgentRun)
 
 
 @lru_cache
@@ -34,5 +37,15 @@ def get_agent(client: AsyncOpenAI = Depends(get_client), checkpointer=Depends(ge
 
     async def agent(question: str, thread_id: str) -> AgentRun:
         return await run_graph_turn(question, thread_id, client, s.deepseek_model, s.max_agent_steps, checkpointer)
+
+    return agent
+
+
+def get_stream_agent(client: AsyncOpenAI = Depends(get_client), checkpointer=Depends(get_checkpointer)) -> StreamAgent:
+    """D6：/chat/stream 用的流式 Agent。零件（client、存档员）和 get_agent 完全一样，只是换成边跑边吐的版本。"""
+    s = get_settings()
+
+    def agent(question: str, thread_id: str) -> AsyncIterator[tuple[str, Any]]:
+        return run_graph_turn_stream(question, thread_id, client, s.deepseek_model, s.max_agent_steps, checkpointer)
 
     return agent

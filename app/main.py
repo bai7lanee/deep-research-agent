@@ -1,12 +1,14 @@
+from collections.abc import AsyncIterable
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.sse import EventSourceResponse, ServerSentEvent
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.checkpoint import open_checkpointer
 from app.config import Settings, get_settings
 from app.db import get_session
-from app.llm import Agent, get_agent
+from app.llm import Agent, StreamAgent, get_agent, get_stream_agent
 from app.models import Conversation
 from app.persistence import save_run
 from app.schemas import ChatRequest, ChatResponse
@@ -66,3 +68,43 @@ async def chat(
     run = await agent(req.message, str(conversation_id))
     await save_run(session, run, conversation_id)
     return ChatResponse(answer=run.answer, conversation_id=conversation_id)
+
+
+# ═══════════════════════ D6-1：流式接口 ═══════════════════════
+
+
+async def get_conversation_id(req: ChatRequest, session: AsyncSession = Depends(get_session)) -> int:
+    """TODO（D6-1·你来写）：把 /chat 前半段（查会话在不在 → 404；没传就造一个并 flush）搬到这里，返回会话编号。
+    写好后 /chat 和 /chat/stream 都用 Depends(get_conversation_id) 拿编号，/chat 里那段就可以删了。
+
+    为什么要搬进依赖，而不是在 chat_stream 里直接写？
+      流式接口一旦开始 yield，状态码 200 和响应头就已经发出去了 —— 就像外卖 App 已经显示"商家已接单"，
+      这时再发现"店不存在"，已经没法改口成 404。（实测：在生成器里 raise HTTPException(404)，前端收到的是 200 + 空内容。）
+      依赖在接口函数开始之前就跑完，这里 raise 的 404 能正常送到前端。
+
+    小知识：同一个请求里，接口和它的依赖都写了 Depends(get_session)，拿到的是【同一个】session（FastAPI 会缓存），
+            所以这里 flush 的会话，和接口里 save_run 用的是同一笔没结账的账。
+    """
+    raise NotImplementedError
+
+
+@app.post("/chat/stream", response_class=EventSourceResponse)
+async def chat_stream(
+    req: ChatRequest,
+    conversation_id: int = Depends(get_conversation_id),
+    agent: StreamAgent = Depends(get_stream_agent),
+    session: AsyncSession = Depends(get_session),
+) -> AsyncIterable[ServerSentEvent]:
+    """TODO（D6-1·你来写）：边跑边推。
+
+    async for 拿 agent(问题, thread_id) 吐出来的每一样东西：
+      ("step", 事件)     → yield ServerSentEvent(data=事件, event="step")
+      ("done", AgentRun) → 先 save_run 落库，再 yield ServerSentEvent(data={"answer": ..., "conversation_id": ...}, event="done")
+
+    出错怎么办？（比如 LLM 超时）
+      这时 200 早就发出去了，没法再返回 500。能做的是：把整个 async for 包进 try，
+      except Exception as e 时 yield 一条 event="error" 的事件，data={"message": str(e)}，让前端知道出事了。
+      没 commit 的会话会怎样？（和 /chat 出错时一样，回忆 D5 的 flush vs commit）
+    """
+    raise NotImplementedError
+    yield  # （脚手架）有这一行，Python 才把它当成生成器；写完后删掉

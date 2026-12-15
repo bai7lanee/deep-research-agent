@@ -44,7 +44,9 @@ SERDE = JsonPlusSerializer(allowed_msgpack_modules=[("app.agent_core", "ToolLog"
 @asynccontextmanager
 async def open_checkpointer(database_url: str) -> AsyncIterator[AsyncPostgresSaver]:
     """打开存档员，用完自动断开。setup() 第一次会建 4 张表（checkpoints 等），以后再调用什么都不做。"""
-    async with AsyncPostgresSaver.from_conn_string(psycopg_url(database_url), serde=SERDE) as cp:
+    async with AsyncPostgresSaver.from_conn_string(
+        psycopg_url(database_url), serde=SERDE
+    ) as cp:
         await cp.setup()
         yield cp
 
@@ -53,7 +55,7 @@ async def open_checkpointer(database_url: str) -> AsyncIterator[AsyncPostgresSav
 
 
 def turn_input(question: str, is_new_thread: bool) -> dict:
-    """TODO：返回这一轮交给 ainvoke 的输入。框架会把它【按放法】合并到读档恢复出来的托盘上。
+    """返回这一轮交给 ainvoke 的输入。框架会把它【按放法】合并到读档恢复出来的托盘上。
 
     is_new_thread=True：这个 thread_id 还没有任何存档（第一轮），托盘是空的
     is_new_thread=False：已经有存档了，托盘上有之前所有轮次的东西
@@ -70,19 +72,14 @@ def turn_input(question: str, is_new_thread: bool) -> dict:
     """
     if is_new_thread:
         return {
-                "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": question},
-                ],
-                "tool_logs": {},
-                "steps": 0,
-            }
-    return {
-        "messages":[
-            {"role": "user", "content": question}
-        ],
-        "steps": 0
-    }
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": question},
+            ],
+            "tool_logs": {},
+            "steps": 0,
+        }
+    return {"messages": [{"role": "user", "content": question}], "steps": 0}
 
 
 # ═══════════════════════ 你来写：只交出这一轮新增的部分（D5 遗留 C） ═══════════════════════
@@ -122,7 +119,7 @@ def this_turn(before: dict, final: dict) -> AgentRun:
     tool_logs = {}
     for call_id in ids:
         tool_logs[call_id] = final["tool_logs"][call_id]
-        
+
     answer = new_messages[-1]["content"]
     return AgentRun(answer=answer, messages=new_messages, tool_logs=tool_logs)
 
@@ -131,12 +128,22 @@ def this_turn(before: dict, final: dict) -> AgentRun:
 
 
 async def run_graph_turn(
-    question: str, thread_id: str, client: AsyncOpenAI, model: str, max_steps: int, checkpointer
+    question: str,
+    thread_id: str,
+    client: AsyncOpenAI,
+    model: str,
+    max_steps: int,
+    checkpointer,
 ) -> AgentRun:
     """在 thread_id 这条对话上跑一轮。返回的 AgentRun 只包含【这一轮新增】的消息和工具日志（this_turn）。"""
     app = build_graph(client, model, max_steps, checkpointer=checkpointer)
-    config = {"configurable": {"thread_id": thread_id}, "recursion_limit": recursion_limit(max_steps)}
-    snapshot = await app.aget_state(config)          # 看看这个槽位有没有存档：没有的话 values 是空字典 {}
+    config = {
+        "configurable": {"thread_id": thread_id},
+        "recursion_limit": recursion_limit(max_steps),
+    }
+    snapshot = await app.aget_state(
+        config
+    )  # 看看这个槽位有没有存档：没有的话 values 是空字典 {}
     is_new_thread = not snapshot.values
     final = await app.ainvoke(turn_input(question, is_new_thread), config)
     return this_turn(snapshot.values, final)
@@ -162,13 +169,17 @@ async def _main() -> None:
     s = get_settings()
     client = AsyncOpenAI(api_key=s.deepseek_api_key, base_url=s.deepseek_base_url)
     async with open_checkpointer(s.database_url) as cp:
-        run = await run_graph_turn(question, thread_id, client, s.deepseek_model, s.max_agent_steps, cp)
+        run = await run_graph_turn(
+            question, thread_id, client, s.deepseek_model, s.max_agent_steps, cp
+        )
         app = build_graph(client, s.deepseek_model, s.max_agent_steps, checkpointer=cp)
         n = await count_snapshots(app, thread_id)
 
     print(run.answer)
-    print(f"\n[存档] thread_id={thread_id}，这一轮新增 {len(run.messages)} 条消息、"
-          f"{len(run.tool_logs)} 条工具日志，这条对话累计 {n} 张存档")
+    print(
+        f"\n[存档] thread_id={thread_id}，这一轮新增 {len(run.messages)} 条消息、"
+        f"{len(run.tool_logs)} 条工具日志，这条对话累计 {n} 张存档"
+    )
     print("[这一轮的角色] " + " ".join(m["role"] for m in run.messages))
 
 

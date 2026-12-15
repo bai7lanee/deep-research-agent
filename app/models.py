@@ -18,7 +18,10 @@ class Base(DeclarativeBase):
 class Conversation(Base):
     __tablename__ = "conversations"
     id: Mapped[int] = mapped_column(primary_key=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
 
 class Message(Base):
     __tablename__ = "messages"
@@ -27,7 +30,9 @@ class Message(Base):
     role: Mapped[str] = mapped_column(String(20))
     content: Mapped[str | None] = mapped_column(Text)
     tool_call_id: Mapped[str | None] = mapped_column(String(100))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
     reasoning_content: Mapped[str | None] = mapped_column(Text)
 
 
@@ -41,4 +46,6 @@ class ToolCall(Base):
     result: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(20))
     duration_ms: Mapped[int] = mapped_column(INTEGER)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
