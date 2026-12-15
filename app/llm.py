@@ -6,9 +6,10 @@ D5 遗留 D：/chat 从手写版换成【图版 + 存档员】。Agent 现在要
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from functools import lru_cache
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import Depends, Request
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from openai import AsyncOpenAI
 
 from app.agent_core import AgentRun
@@ -32,7 +33,12 @@ def get_checkpointer(request: Request):
     return request.app.state.checkpointer
 
 
-def get_agent(client: AsyncOpenAI = Depends(get_client), checkpointer=Depends(get_checkpointer)) -> Agent:
+# 依赖的类型别名（FastAPI 官方推荐写法）：Annotated[真实类型, Depends(谁来给)]
+ClientDep = Annotated[AsyncOpenAI, Depends(get_client)]
+CheckpointerDep = Annotated[BaseCheckpointSaver, Depends(get_checkpointer)]
+
+
+def get_agent(client: ClientDep, checkpointer: CheckpointerDep) -> Agent:
     s = get_settings()
 
     async def agent(question: str, thread_id: str) -> AgentRun:
@@ -41,7 +47,7 @@ def get_agent(client: AsyncOpenAI = Depends(get_client), checkpointer=Depends(ge
     return agent
 
 
-def get_stream_agent(client: AsyncOpenAI = Depends(get_client), checkpointer=Depends(get_checkpointer)) -> StreamAgent:
+def get_stream_agent(client: ClientDep, checkpointer: CheckpointerDep) -> StreamAgent:
     """D6：/chat/stream 用的流式 Agent。零件（client、存档员）和 get_agent 完全一样，只是换成边跑边吐的版本。"""
     s = get_settings()
 
@@ -49,3 +55,7 @@ def get_stream_agent(client: AsyncOpenAI = Depends(get_client), checkpointer=Dep
         return run_graph_turn_stream(question, thread_id, client, s.deepseek_model, s.max_agent_steps, checkpointer)
 
     return agent
+
+
+AgentDep = Annotated[Agent, Depends(get_agent)]
+StreamAgentDep = Annotated[StreamAgent, Depends(get_stream_agent)]

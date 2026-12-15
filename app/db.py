@@ -10,6 +10,9 @@
 
 from collections.abc import AsyncIterator
 from functools import lru_cache
+from typing import Annotated
+
+from fastapi import Depends
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -27,3 +30,8 @@ async def get_session() -> AsyncIterator[AsyncSession]:
     """FastAPI 依赖（和 D1 的 get_llm 一样用 Depends 注入）：每个请求开一个窗口，请求结束自动关掉。"""
     async with get_sessionmaker()() as session:
         yield session
+
+
+# 依赖的"类型别名"（FastAPI 官方推荐写法）：Annotated[真实类型, Depends(谁来给)]
+# 接口里写 session: SessionDep，意思是"这个参数是 AsyncSession，由 get_session 提供"。
+SessionDep = Annotated[AsyncSession, Depends(get_session)]
