@@ -44,6 +44,8 @@ class AgentState(TypedDict):
       messages   整本对话记录（list[dict]），新消息【追加】到后面
       tool_logs  工具日志（dict[str, ToolLog]，key 是纸条编号），新日志【合并】进来
       steps      已经问过几次 LLM（int），新值直接【覆盖】
+      summary    （D6-4）前情提要：messages[1:summarized] 压出来的摘要（str），【覆盖】
+      summarized （D6-4）书签：messages[summarized:] 是窗口，原文交给 LLM（int），【覆盖】
 
     写法：  格子名: Annotated[类型, 放法]     （覆盖的格子不用 Annotated，直接写类型）
     放法：  operator.add（列表相加）、operator.or_（字典合并）
@@ -52,6 +54,8 @@ class AgentState(TypedDict):
     messages: Annotated[list[dict], operator.add]
     tool_logs: Annotated[dict[str, ToolLog], operator.or_]
     steps: int
+    summary: str
+    summarized: int
 
 
 # ═══════════════════════ 第 1.5 部分：滑动窗口（D6-3） ═══════════════════════
@@ -69,17 +73,6 @@ def window(messages: list[dict], n: int) -> list[dict]:
       ③ system 后面的第一条不能是 tool 回执：起点往后挪，扔掉孤儿回执（检查题 3 的结论）
       ④ （D6-3 第二步，你来加）托盘里最后一条 user（这一轮的问题）必须在窗口里：
          最近 n 条里已经有它 → 什么都不加；没有 → 把它钉在 system 后面。所以结果最多 n + 2 条
-
-    例子（讲解里那个托盘，下标 0～9）：
-      n=4 → [0] + [6..9]
-      n=6 → 起点落在 [4]（call_2 的回执，纸条在 [2]）→ 往后挪 → [0] + [5..9]
-      n=7 → 起点落在 [3]，[3][4] 都是孤儿 → [0] + [5..9]
-      消息不到 n 条 → 原样全部带上
-      n=1 → 最近 1 条是 [9]，最后一条 user 是 [6]，不在里面 → [0] + [6] + [9]
-
-    例子（一轮里连调 4 次工具：[0]s [1]u [2]a [3]t [4]a [5]t [6]a [7]t [8]a [9]t）：
-      n=6 → 最近 6 条是 [4..9]，[1] 不在里面 → [0] + [1] + [4..9]，共 8 条
-      n=3 → 最近 3 条是 [7..9]，[7] 是孤儿扔掉 → [8..9]；再钉上 [1] → [0] + [1] + [8..9]
 
     提示：
       - 先把 system 和"其余部分"分开，再从其余部分里取最后 n 条（切片取最后几个元素怎么写？）
@@ -101,6 +94,83 @@ def window(messages: list[dict], n: int) -> list[dict]:
     if ans >= len(messages) - len(tail):
         return [messages[0]] + tail
     return [messages[0]] + [messages[ans]] + tail
+
+
+# ═══════════════════════ 第 1.6 部分：摘要压缩的切点（D6-4 第 1 步） ═══════════════════════
+
+
+SUMMARY_BATCH = 10  # K：书签之后攒够 n + K 条，就把最老的 K 条压进摘要
+
+
+def compress_cut(messages: list[dict], summarized: int, n: int, k: int) -> int | None:
+    """D6-4（你来写）：判断要不要压缩；要压，就返回新书签的位置，不压返回 None。
+
+    messages    托盘里整本 messages（[0] 是 system）
+    summarized  书签：messages[1:summarized] 已经压进了摘要，messages[summarized:] 是窗口（原文交给 LLM）
+    n, k        窗口平时 n 条，攒到 n + k 条才压一次
+
+    规矩：
+      ① 书签之后不到 n + k 条 → 不压，返回 None
+      ② 够了 → 切点 = 书签 + k（最老的 k 条压进摘要）
+      ③ 切点不能落在 tool 回执上（检查题 3）：往后挪，让回执和它的纸条一起进摘要
+
+    提示：
+      - 窗口有几条，用 len(messages) 和书签怎么算？
+      - 挪切点和 D6-3 去孤儿是一个套路，但这里挪的是一个下标，不是切列表；别挪出 messages 的末尾
+      - 只算下标，不改 messages，也不在这里问 LLM（压缩的事下一步再接）
+    """
+    length_window = len(messages) - summarized
+    if length_window < n + k:
+        return None
+    new_summarized = summarized + k
+    while new_summarized < len(messages) and messages[new_summarized]["role"] == "tool":
+        new_summarized += 1
+    return new_summarized
+
+
+# ═══════════════════════ 第 1.7 部分：拼出交给 LLM 的那一份（D6-4 第 2 步） ═══════════════════════
+
+
+SUMMARY_PREFIX = "以下是更早对话的摘要（那些消息已经压缩，不再逐条给出）：\n"
+
+
+def context(messages: list[dict], summary: str, summarized: int) -> list[dict]:
+    """D6-4（你来写）：取代 D6-3 的 window()。从托盘拼出交给 LLM 的那一份，托盘一条都不动。
+
+    结果的样子：
+      [ system（有摘要时，把 SUMMARY_PREFIX + 摘要接在 system 的 content 后面，中间空一行 "\n\n"）,
+        钉住的问题（最后一条 user 在书签之前、被压进摘要了，才钉；否则不加）,
+        messages[summarized:] ]
+
+    为什么摘要接进 system，而不是单独再放一条 system？
+      有的模型接口对"中间夹着第二条 system"支持得不好，合并进第一条最稳。效果一样：都是临时拼的，不进托盘。
+
+    D6-3 的规矩还剩哪些（检查题 3）：
+      ② 最近 n 条 → 不要了，窗口从书签开始，大小由 compress_cut 管
+      ③ 扔孤儿回执 → 不要了，compress_cut 保证书签不落在回执上（初始书签 1 是 user）
+      ④ 钉住这一轮的问题 → 还要：摘要会把原话压模糊，这一轮的问题要原文
+
+    提示：
+      - 坑：system 是托盘里那条消息（一个字典）。直接改它的 "content"，等于改了托盘！
+        要造一个新字典：{"role": "system", "content": 拼好的文字}
+      - 找最后一条 user 的下标：你 D6-3 window() 里写过
+      - 摘要是空字符串 "" 时，不要接任何东西（system 原样）
+    """
+    system_message = {"role": "system", "content": messages[0]["content"]}
+    if summary:
+        system_message = {
+            "role": "system",
+            "content": messages[0]["content"] + "\n\n" + SUMMARY_PREFIX + summary,
+        }
+
+    ans = len(messages)
+    for i in range(len(messages) - 1, 0, -1):
+        if messages[i]["role"] == "user":
+            ans = i
+            break
+    if ans < summarized:
+        return [system_message] + [messages[ans]] + messages[summarized:]
+    return [system_message] + messages[summarized:]
 
 
 # ═══════════════════════ 第 2 部分：工位、分拣员、连线 ═══════════════════════
@@ -227,6 +297,8 @@ def initial_state(question: str) -> AgentState:
         ],
         "tool_logs": {},
         "steps": 0,
+        "summary": "",  # D6-4：还没有摘要
+        "summarized": 1,  # D6-4：书签在 1，什么都没压，messages[1:] 全在窗口里
     }
 
 

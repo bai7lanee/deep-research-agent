@@ -69,6 +69,9 @@ def turn_input(question: str, is_new_thread: bool) -> dict:
       - 第一轮的托盘是空的：run_graph_turn 最后要读 final["tool_logs"]，
         如果这一轮 LLM 直接回答、一个工具都没用，这一格有没有可能从来没被放过东西？
       - 消息的格式和 graph_agent.initial_state 里一样（SYSTEM_PROMPT 已经 import 好了）
+
+    D6-4（你来改）：托盘多了 summary（摘要）、summarized（书签）两格，都是【覆盖】。
+      新对话放什么？老对话的每一轮要不要传？（检查题 1 的点评）
     """
     if is_new_thread:
         return {
@@ -78,6 +81,8 @@ def turn_input(question: str, is_new_thread: bool) -> dict:
             ],
             "tool_logs": {},
             "steps": 0,
+            "summary": "",
+            "summarized": 1,
         }
     return {"messages": [{"role": "user", "content": question}], "steps": 0}
 
