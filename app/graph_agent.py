@@ -54,16 +54,56 @@ class AgentState(TypedDict):
     steps: int
 
 
+# ═══════════════════════ 第 1.5 部分：滑动窗口（D6-3） ═══════════════════════
+
+
+WINDOW_SIZE = 20  # 交给 LLM 时，除了 system，最多再带几条消息
+
+
+def window(messages: list[dict], n: int) -> list[dict]:
+    """D6-3（你来写）：从托盘的整本 messages 里"复印"出交给 LLM 的那一份。托盘本身一条都不动。
+
+    规矩：
+      ① 第 0 条 system 永远带上
+      ② 其余部分只带最近 n 条（所以结果最多 n + 1 条）
+      ③ system 后面的第一条不能是 tool 回执：起点往后挪，扔掉孤儿回执（检查题 3 的结论）
+
+    例子（讲解里那个托盘，下标 0～9）：
+      n=4 → [0] + [6..9]
+      n=6 → 起点落在 [4]（call_2 的回执，纸条在 [2]）→ 往后挪 → [0] + [5..9]
+      n=7 → 起点落在 [3]，[3][4] 都是孤儿 → [0] + [5..9]
+      消息不到 n 条 → 原样全部带上
+
+    提示：
+      - 先把 system 和"其余部分"分开，再从其余部分里取最后 n 条（切片取最后几个元素怎么写？）
+      - 挪起点：开头那条是 tool 就去掉，直到开头不是 tool（或者去光了）为止
+      - 不要改传进来的列表（它就是托盘里那一份），用切片和 + 造新列表
+    """
+    others = messages[1:]
+    tail = others[-n:]
+    while tail and tail[0]["role"] == "tool":
+        tail = tail[1:]
+    return [messages[0]] + tail
+
+
 # ═══════════════════════ 第 2 部分：工位、分拣员、连线 ═══════════════════════
 
 
-def build_graph(client: AsyncOpenAI, model: str, max_steps: int, checkpointer=None):
+def build_graph(
+    client: AsyncOpenAI,
+    model: str,
+    max_steps: int,
+    checkpointer=None,
+    window_size: int = WINDOW_SIZE,
+):
     """造一张图并 compile 成可以运行的 app。
 
     为什么工位都写在这个函数【里面】？
       工位要用到 client、model、max_steps，但 LangGraph 调用工位时只会递给它一个托盘（state）。
       写在里面的函数可以直接用外层函数的变量 —— 相当于开工前先给每个工位配好工具，
       之后谁来干活都不用再递一次。（这叫"闭包"，和 D1 的依赖注入是同一个目的：工具从外面给进来。）
+
+    window_size：交给 LLM 时用 window(..., window_size) 裁出窗口（D6-3）。托盘照旧整本保留。
 
     工位的规矩：收到 state（托盘，像字典一样用 state["格子名"] 读），
                返回一个 dict（改单），只写【要改的格子】和【新的东西】，不要把整个托盘交回去。
@@ -73,7 +113,7 @@ def build_graph(client: AsyncOpenAI, model: str, max_steps: int, checkpointer=No
     async def llm_node(state: AgentState) -> dict:
         """问一次 LLM（带工具清单），把回复追加进 messages，steps 加 1。"""
         resp = await client.chat.completions.create(
-            model=model, messages=state["messages"], tools=tools
+            model=model, messages=window(state["messages"], window_size), tools=tools
         )
         msg = [assistant_to_dict(resp.choices[0].message)]
         steps = state["steps"] + 1
@@ -112,7 +152,7 @@ def build_graph(client: AsyncOpenAI, model: str, max_steps: int, checkpointer=No
         """
         hint = [{"role": "user", "content": FALLBACK_HINT}]
         resp = await client.chat.completions.create(
-            model=model, messages=state["messages"] + hint
+            model=model, messages=window(state["messages"], window_size) + hint
         )
         # 在兜底回答的末尾加上 FALLBACK_NOTE
         final = resp.choices[0].message.content + FALLBACK_NOTE
@@ -174,10 +214,14 @@ def initial_state(question: str) -> AgentState:
 
 
 async def run_graph_detailed(
-    question: str, client: AsyncOpenAI, model: str, max_steps: int = 8
+    question: str,
+    client: AsyncOpenAI,
+    model: str,
+    max_steps: int = 8,
+    window_size: int = WINDOW_SIZE,
 ) -> AgentRun:
     """和 run_agent_detailed 同样的签名、同样的返回值，所以 save_run、/chat 一行都不用改。"""
-    app = build_graph(client, model, max_steps)
+    app = build_graph(client, model, max_steps, window_size=window_size)
     final = await app.ainvoke(
         initial_state(question), {"recursion_limit": recursion_limit(max_steps)}
     )

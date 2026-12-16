@@ -27,7 +27,8 @@ def run_both(script, max_steps=8):
     """同一个剧本跑两遍：手写版一遍、图版一遍。"""
     hand_fake, graph_fake = FakeClient(script), FakeClient(script)
     hand = asyncio.run(run_agent_detailed("测试", hand_fake, model="fake", max_steps=max_steps))
-    graph = asyncio.run(run_graph_detailed("测试", graph_fake, model="fake", max_steps=max_steps))
+    # D6-3：手写版没有滑动窗口，对拍时把图版的窗口开到足够大（等于关掉），只比"图的走法"
+    graph = asyncio.run(run_graph_detailed("测试", graph_fake, model="fake", max_steps=max_steps, window_size=10**6))
     return hand, hand_fake, graph, graph_fake
 
 
