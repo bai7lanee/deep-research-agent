@@ -1,9 +1,11 @@
 from collections.abc import AsyncIterable
 from contextlib import asynccontextmanager
 from typing import Annotated
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.sse import EventSourceResponse, ServerSentEvent
+from fastapi.responses import FileResponse
 
 from app.checkpoint import open_checkpointer
 from app.config import Settings, get_settings
@@ -13,6 +15,7 @@ from app.models import Conversation
 from app.persistence import save_run
 from app.schemas import ChatRequest, ChatResponse
 from app.serve import check_event_loop
+
 
 get_settings()
 
@@ -128,3 +131,21 @@ async def chat_stream(
                 )
     except Exception as e:
         yield ServerSentEvent(data={"message": str(e)}, event="error")
+
+
+# ═══════════════════════ D6-2：前端页面 ═══════════════════════
+
+
+# TODO（D6-2·你来写）：加一个 GET / 接口，把 app/static/index.html 原样送给浏览器。
+#
+#   提示：
+#     - 文件路径：用 Path(__file__) 找到 main.py 自己所在的文件夹（app/），再拼上 "static" / "index.html"。
+#       不要写死 "D:\\agent-guide\\..." —— 换台电脑、换个目录启动就找不到了。
+#     - 送文件：fastapi.responses 里有一个 FileResponse(路径)，它会按后缀 .html 自动告诉浏览器"这是网页"。
+#     - 这个接口不是给程序调用的 API，不该出现在 /docs 里：装饰器里加 include_in_schema=False。
+#     - 写在 /chat/stream 后面就行（这里没有谁要提前用到它）。
+#
+#   测试：uv run pytest tests/test_frontend.py -v
+@app.get("/", include_in_schema=False)
+async def home():
+    return FileResponse(Path(__file__).parent / "static" / "index.html")

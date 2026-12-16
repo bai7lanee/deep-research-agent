@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Deep Research Agent</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, "Microsoft YaHei", sans-serif; background: #f6f6f4; color: #222;
+         display: flex; flex-direction: column; height: 100vh; }
+  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: #fff; border-bottom: 1px solid #ddd; }
+  header h1 { font-size: 17px; margin: 0; }
+  #conv { color: #777; font-size: 14px; flex: 1; }
+  #log { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 6px; }
+  .line { padding: 7px 11px; border-radius: 8px; white-space: pre-wrap; word-break: break-word; max-width: 860px; font-size: 14px; }
+  .user   { background: #dbe9ff; align-self: flex-end; }
+  .llm    { background: #fff; border-left: 3px solid #a78bfa; color: #555; }
+  .tool   { background: #fff; border-left: 3px solid #f59e0b; color: #555; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  .answer { background: #fff; border-left: 3px solid #10b981; font-size: 15px; }
+  .error  { background: #fee2e2; color: #991b1b; }
+  form { display: flex; gap: 8px; padding: 12px 16px; background: #fff; border-top: 1px solid #ddd; }
+  textarea { flex: 1; resize: none; padding: 8px; font: inherit; border: 1px solid #ccc; border-radius: 6px; }
+  button { padding: 0 16px; border: 0; border-radius: 6px; background: #2563eb; color: #fff; cursor: pointer; font: inherit; }
+  button:disabled { background: #9ca3af; cursor: default; }
+  #new { background: #e5e7eb; color: #333; padding: 6px 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Deep Research Agent</h1>
+  <span id="conv">新对话</span>
+  <button id="new" type="button">新对话</button>
+</header>
+<main id="log"></main>
+<form id="form">
+  <textarea id="q" rows="2" placeholder="问点什么……（Enter 发送，Shift+Enter 换行）"></textarea>
+  <button id="send">发送</button>
+</form>
+
+<script>
+/* D6-2 前端。分工：标了"脚手架"的是我写的；标了 TODO 的三处你来写。
+
+   JavaScript 速查（对照 Python）：
+     let x = null;                    x = None（let 声明一个会变的变量）
+     const y = 1;                     y = 1（const 声明之后不再改的变量）
+     if (a === "b") {...} else if (...) {...} else {...}     if / elif / else，比较用 ===
+     for (const r of data.results) {...}                     for r in data["results"]:
+     data.answer                      data["answer"]（对象取字段用点）
+     `第 ${n} 次`                     f"第 {n} 次"（反引号 + ${}）
+     arr.map(c => c.name).join("、")  "、".join(c["name"] for c in arr)
+     arr.length                       len(arr)
+   改完保存，浏览器刷新页面就生效（不用重启服务器）。按 F12 打开"控制台"能看到 JS 报错。
+*/
+
+let conversationId = null;   // 当前对话编号。null = 新对话；done 事件会带回编号
+
+// ═══════════ 脚手架：往页面上加一行 ═══════════
+const log = document.getElementById("log");
+
+function addLine(kind, text) {
+  // kind 决定颜色："user" / "llm" / "tool" / "answer" / "error"
+  const div = document.createElement("div");
+  div.className = "line " + kind;
+  div.textContent = text;     // 用 textContent 而不是 innerHTML：工具结果里就算有 <script> 也只当文字显示，不会被执行
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+
+function showConversation() {
+  document.getElementById("conv").textContent =
+    conversationId === null ? "新对话" : `会话 #${conversationId}`;
+}
+
+// ═══════════ 脚手架：边收边切 SSE（缓冲区） ═══════════
+async function readSSE(res, onEvent) {
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();     // 把字节变成文字
+  let buffer = "";                       // 桌子：收到的块先倒在这里，凑够一条完整事件再处理
+  while (true) {
+    const { done, value } = await reader.read();   // 要下一块（≈ async for 转一圈）
+    if (done) break;                               // 服务器说"没有了"（≈ 循环结束）
+    // stream: true —— 一个中文字在 UTF-8 里占 3 个字节，也可能被切在两块中间；
+    //                 解码器会把半个字先留着，等下一块来了再拼。和缓冲区是同一个道理，只是在字节这一层。
+    buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
+    let end;
+    while ((end = buffer.indexOf("\n\n")) !== -1) {  // 桌上有一条完整事件（以空行结尾）就切下来
+      const block = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);                // 剩下的半截留在桌上
+      let event = "message";
+      const dataLines = [];
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event: ")) event = line.slice(7);
+        else if (line.startsWith("data: ")) dataLines.push(line.slice(6));
+      }
+      if (dataLines.length) onEvent(event, JSON.parse(dataLines.join("\n")));
+    }
+  }
+}
+
+// ═══════════ TODO ①②（你来写）：按事件类型显示 ═══════════
+function handleEvent(event, data) {
+  if (event === "error"){
+    addLine("error", "❌ " + data.message);
+  } else if (event === "done"){
+    addLine("answer", data.answer),
+    conversationId = data.conversation_id
+  } else if (event === "step"){
+    if (data.node === "llm"){
+      if (data.tool_calls.length > 0){
+        addLine("llm", "🤔 决定调用：" + data.tool_calls.map((r => `${r.name}(${r.arguments})`)).join("、"));
+      } else{
+        addLine("llm", "✍️ 写好了回答");
+      }
+    }
+    if (data.node === "tools"){
+      for (const r of data.results){
+        addLine("tool", `🔧 ${r.name} [${r.status}, ${r.duration_ms}ms] ${r.result}`);
+      }
+    }
+    if (data.node === "fallback"){
+      addLine("llm", "⚠️ 步数用完，给出兜底回答");
+    }
+  }
+  /* event 是 "step" / "done" / "error"；data 已经 JSON.parse 好了，就是 to_event（或 chat_stream）交出的那个 dict。
+     要显示成这样（addLine 的第一个参数决定颜色）：
+
+       step，node 是 "llm"，有纸条：   addLine("llm", "🤔 决定调用：calculator({"expression": "23*47"})、get_current_time({})")
+       step，node 是 "llm"，没纸条：   addLine("llm", "✍️ 写好了回答")      ← 回答本身等 done 再显示，免得显示两遍
+       step，node 是 "tools"：         每个结果一行：addLine("tool", "🔧 calculator [ok, 12ms] 1081")
+       step，node 是 "fallback"：      addLine("llm", "⚠️ 步数用完，给出兜底回答")
+       done：                          addLine("answer", data.answer)，然后 ③ 记下 data.conversation_id
+       error：                         addLine("error", "❌ " + data.message)
+
+     提示：data 的结构去看你写的 to_event 和 chat_stream —— 纸条在哪个键？工具结果在哪个键？每一项有哪些字段？
+  */
+}
+
+// ═══════════ 脚手架：发送一轮 ═══════════
+async function send(text) {
+  addLine("user", text);
+
+  // ═══ TODO ③（你来写）：请求体。第一轮没有编号；之后要带上 conversation_id（键名和 ChatRequest 一样） ═══
+  const body = { message: text, "conversation_id": conversationId};
+
+  const res = await fetch("/chat/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {   // 404 / 422：流还没开始，状态码就不是 200（D6-1 的 get_conversation_id）
+    addLine("error", `❌ 请求失败（${res.status}）：${await res.text()}`);
+    return;
+  }
+  await readSSE(res, handleEvent);
+  showConversation();
+}
+
+// ═══════════ 脚手架：按钮和回车 ═══════════
+const form = document.getElementById("form");
+const q = document.getElementById("q");
+const sendBtn = document.getElementById("send");
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();                  // 不让浏览器按老规矩"提交表单、刷新页面"
+  const text = q.value.trim();
+  if (!text || sendBtn.disabled) return;
+  q.value = "";
+  sendBtn.disabled = true;             // 一轮没跑完，不让再发
+  try {
+    await send(text);
+  } catch (err) {                      // 网络断了、服务器没开、你的 handleEvent 报错……
+    addLine("error", "❌ " + err);
+  } finally {
+    sendBtn.disabled = false;
+    q.focus();
+  }
+});
+
+q.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {   // isComposing：中文输入法选字时按的回车不算
+    e.preventDefault();
+    form.requestSubmit();
+  }
+});
+
+document.getElementById("new").addEventListener("click", () => {
+  conversationId = null;               // 忘掉编号 = 开新对话（旧对话还在账本和存档员里，只是页面不记得了）
+  log.innerHTML = "";
+  showConversation();
+});
+</script>
+</body>
+</html>
