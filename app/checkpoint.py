@@ -23,7 +23,7 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from openai import AsyncOpenAI
 
 from app.agent_core import SYSTEM_PROMPT, AgentRun
-from app.graph_agent import build_graph, recursion_limit
+from app.graph_agent import SUMMARY_BATCH, WINDOW_SIZE, build_graph, recursion_limit
 
 
 # ═══════════════════════ 脚手架：存档员 ═══════════════════════
@@ -139,9 +139,14 @@ async def run_graph_turn(
     model: str,
     max_steps: int,
     checkpointer,
+    window_size: int = WINDOW_SIZE,
+    summary_batch: int = SUMMARY_BATCH,
 ) -> AgentRun:
     """在 thread_id 这条对话上跑一轮。返回的 AgentRun 只包含【这一轮新增】的消息和工具日志（this_turn）。"""
-    app = build_graph(client, model, max_steps, checkpointer=checkpointer)
+    app = build_graph(
+        client, model, max_steps, checkpointer=checkpointer,
+        window_size=window_size, summary_batch=summary_batch,
+    )
     config = {
         "configurable": {"thread_id": thread_id},
         "recursion_limit": recursion_limit(max_steps),
@@ -166,26 +171,38 @@ async def _main() -> None:
     from app.config import get_settings
 
     args = sys.argv[1:]
+    # D6-4 真机验收：加 --small 就用很小的窗口（n=4、k=2），聊两三轮就能触发压缩
+    small = "--small" in args
+    args = [a for a in args if a != "--small"]
     if len(args) < 3 or args[0] != "--thread":
-        print('用法：uv run python -m app.checkpoint --thread demo-1 "你的问题"')
+        print('用法：uv run python -m app.checkpoint --thread demo-1 [--small] "你的问题"')
         return
     thread_id, question = args[1], " ".join(args[2:])
+    n, k = (4, 2) if small else (WINDOW_SIZE, SUMMARY_BATCH)
 
     s = get_settings()
     client = AsyncOpenAI(api_key=s.deepseek_api_key, base_url=s.deepseek_base_url)
     async with open_checkpointer(s.database_url) as cp:
         run = await run_graph_turn(
-            question, thread_id, client, s.deepseek_model, s.max_agent_steps, cp
+            question, thread_id, client, s.deepseek_model, s.max_agent_steps, cp,
+            window_size=n, summary_batch=k,
         )
         app = build_graph(client, s.deepseek_model, s.max_agent_steps, checkpointer=cp)
-        n = await count_snapshots(app, thread_id)
+        count = await count_snapshots(app, thread_id)
+        tray = (await app.aget_state({"configurable": {"thread_id": thread_id}})).values
 
     print(run.answer)
     print(
         f"\n[存档] thread_id={thread_id}，这一轮新增 {len(run.messages)} 条消息、"
-        f"{len(run.tool_logs)} 条工具日志，这条对话累计 {n} 张存档"
+        f"{len(run.tool_logs)} 条工具日志，这条对话累计 {count} 张存档"
     )
     print("[这一轮的角色] " + " ".join(m["role"] for m in run.messages))
+    bookmark = tray.get("summarized", 1)
+    print(
+        f"[摘要] n={n}、k={k}，托盘 {len(tray['messages'])} 条，书签 {bookmark}，"
+        f"窗口 {len(tray['messages']) - bookmark} 条"
+    )
+    print("[摘要内容] " + (tray.get("summary") or "（还没有）"))
 
 
 if __name__ == "__main__":

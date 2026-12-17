@@ -135,7 +135,7 @@ SUMMARY_PREFIX = "以下是更早对话的摘要（那些消息已经压缩，�
 
 
 def context(messages: list[dict], summary: str, summarized: int) -> list[dict]:
-    """D6-4（你来写）：取代 D6-3 的 window()。从托盘拼出交给 LLM 的那一份，托盘一条都不动。
+    """从托盘拼出交给 LLM 的那一份，托盘一条都不动。
 
     结果的样子：
       [ system（有摘要时，把 SUMMARY_PREFIX + 摘要接在 system 的 content 后面，中间空一行 "\n\n"）,
@@ -163,14 +163,67 @@ def context(messages: list[dict], summary: str, summarized: int) -> list[dict]:
             "content": messages[0]["content"] + "\n\n" + SUMMARY_PREFIX + summary,
         }
 
-    ans = len(messages)
+    ans = None
     for i in range(len(messages) - 1, 0, -1):
         if messages[i]["role"] == "user":
             ans = i
             break
-    if ans < summarized:
+    if ans is not None and ans < summarized:
         return [system_message] + [messages[ans]] + messages[summarized:]
     return [system_message] + messages[summarized:]
+
+
+# ═══════════════════════ 第 1.8 部分：摘要员（D6-4 第 2 步，脚手架） ═══════════════════════
+
+
+SUMMARY_SYSTEM_PROMPT = (
+    "你是对话摘要员。把【旧摘要】和【新增对话】合并成一份新的摘要，供助手以后回顾。"
+    "要求：保留用户的身份、偏好和要求；保留已经确认的结论、数字和查到的关键事实；保留还没完成的任务；"
+    "去掉寒暄和工具调用的过程细节。用中文，不超过 300 字，只输出摘要本身。"
+)
+SUMMARY_TOOL_CHARS = 1000  # 一条工具结果最多带多少字给摘要员（网页搜索结果可能很长）
+
+
+def _as_text(m: dict) -> str:
+    """把一条消息翻成摘要员读得懂的一行文字。只挑要紧的字段，reasoning_content 不要。"""
+    role = m["role"]
+    if role == "user":
+        return f"用户：{m['content']}"
+    if role == "assistant":
+        lines = []
+        if m.get("content"):
+            lines.append(f"助手：{m['content']}")
+        for c in m.get("tool_calls", []):
+            lines.append(
+                f"助手调用工具 {c['function']['name']}({c['function']['arguments']})"
+            )
+        return "\n".join(lines)
+    if role == "tool":
+        return f"工具结果：{(m['content'] or '')[:SUMMARY_TOOL_CHARS]}"
+    return ""
+
+
+async def summarize(
+    client: AsyncOpenAI, model: str, old_summary: str, messages: list[dict]
+) -> str:
+    """滚动摘要：新摘要 = LLM(旧摘要 + 这一段消息)。单独问一次 LLM，不带工具清单，不算进 steps。
+
+    messages 是要压进摘要的那一段，也就是 messages[旧书签:新书签]。
+    LLM 万一返回空，就保留旧摘要（宁可旧一点，也不能把记忆弄丢）。
+    """
+    text = "\n".join(t for t in (_as_text(m) for m in messages) if t)
+    resp = await client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": f"【旧摘要】\n{old_summary or '（无）'}\n\n【新增对话】\n{text}",
+            },
+        ],
+    )
+    new = resp.choices[0].message.content
+    return new.strip() if new else old_summary
 
 
 # ═══════════════════════ 第 2 部分：工位、分拣员、连线 ═══════════════════════
@@ -182,6 +235,7 @@ def build_graph(
     max_steps: int,
     checkpointer=None,
     window_size: int = WINDOW_SIZE,
+    summary_batch: int = SUMMARY_BATCH,
 ):
     """造一张图并 compile 成可以运行的 app。
 
@@ -190,7 +244,8 @@ def build_graph(
       写在里面的函数可以直接用外层函数的变量 —— 相当于开工前先给每个工位配好工具，
       之后谁来干活都不用再递一次。（这叫"闭包"，和 D1 的依赖注入是同一个目的：工具从外面给进来。）
 
-    window_size：交给 LLM 时用 window(..., window_size) 裁出窗口（D6-3）。托盘照旧整本保留。
+    window_size、summary_batch：D6-4 里就是 compress_cut 的 n 和 k（窗口平时 n 条，攒到 n+k 条压一次）。
+    托盘照旧整本保留，交给 LLM 的是 context(...) 拼出来的那一份。
 
     工位的规矩：收到 state（托盘，像字典一样用 state["格子名"] 读），
                返回一个 dict（改单），只写【要改的格子】和【新的东西】，不要把整个托盘交回去。
@@ -198,12 +253,45 @@ def build_graph(
     tools = [tool_schema(t) for t in TOOLS.values()]  # 工具清单（菜单），和手写版一样
 
     async def llm_node(state: AgentState) -> dict:
-        """问一次 LLM（带工具清单），把回复追加进 messages，steps 加 1。"""
+        """问一次 LLM（带工具清单），把回复追加进 messages，steps 加 1。
+
+        TODO（D6-4 第 2 步，你来改）：
+          1. 读出 messages、摘要、书签（老存档里可能没有后两格，用什么读？默认值各是什么？）
+          2. compress_cut(messages, 书签, window_size, summary_batch)：要不要压？
+          3. 要压：新摘要 = await summarize(client, model, 旧摘要, 被压的那一段)；书签挪到切点
+             （被压的那一段是从哪到哪？用下标写出来）
+          4. 用【局部变量】里的摘要和书签拼 context(...) 交给 LLM（工位看不到自己的改单，不能再读 state）
+          5. 改单：新回复和 steps 照旧；压了的话，再加上 summary 和 summarized 两格
+        """
+        messages = state["messages"]
+        summary = state.get("summary", "")
+        summarized = state.get("summarized", 1)
+
+        cut = compress_cut(messages, summarized, window_size, summary_batch)
+        if cut is not None:
+            new_summarized = compress_cut(
+                messages, summarized, window_size, summary_batch
+            )
+            summary = await summarize(
+                client,
+                model,
+                summary,
+                messages[summarized:new_summarized],
+            )
+            summarized = new_summarized
+
         resp = await client.chat.completions.create(
-            model=model, messages=window(state["messages"], window_size), tools=tools
+            model=model, messages=context(messages, summary, summarized), tools=tools
         )
         msg = [assistant_to_dict(resp.choices[0].message)]
         steps = state["steps"] + 1
+        if cut is not None:
+            return {
+                "messages": msg,
+                "steps": steps,
+                "summary": summary,
+                "summarized": summarized,
+            }
         return {"messages": msg, "steps": steps}
 
     async def tools_node(state: AgentState) -> dict:
@@ -236,10 +324,15 @@ def build_graph(
         """保险丝断了。临时拼上兜底提示 FALLBACK_HINT（一条 user 消息），再问一次 LLM（【不带】工具清单），
         回答末尾加上 FALLBACK_NOTE，作为一条 assistant 消息。
 
+        TODO（D6-4 第 2 步，你来改）：交给 LLM 的换成 context(...) + hint。兜底这一步只拼、不压。
         """
+        messages = state["messages"]
+        summary = state.get("summary", "")
+        summarized = state.get("summarized", 1)
         hint = [{"role": "user", "content": FALLBACK_HINT}]
+
         resp = await client.chat.completions.create(
-            model=model, messages=window(state["messages"], window_size) + hint
+            model=model, messages=context(messages, summary, summarized) + hint
         )
         # 在兜底回答的末尾加上 FALLBACK_NOTE
         final = resp.choices[0].message.content + FALLBACK_NOTE

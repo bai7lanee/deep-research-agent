@@ -1,15 +1,13 @@
 """D6-3：滑动窗口。
 
-第 1～4 关只测 window() 本身（含规矩 ④：钉住这一轮的问题）（纯函数，不用图）；第 5～6 关测 llm / fallback 两个工位有没有用上窗口。
+只测 window() 本身（纯函数，不用图），含规矩 ④：钉住这一轮的问题。
+D6-4 起两个工位改用 context()，工位的测试搬到了 tests/test_summary_graph.py。
     uv run pytest tests/test_window.py -x
 """
 
-import asyncio
 import copy
 
-from app.agent_core import FALLBACK_HINT
-from app.graph_agent import build_graph, initial_state, recursion_limit, window
-from tests.test_agent_core import FakeClient, note, reply
+from app.graph_agent import window
 
 
 def S(c="sys"):
@@ -138,47 +136,3 @@ def test_does_not_modify_tray():
     window(tray, 3)
     window(tray, 6)
     assert tray == TRAY, "window 改了传进来的列表！托盘里那一份不能动"
-
-
-# ─────────────── 第 5～6 关：工位用上窗口 ───────────────
-
-
-def run_graph(script, max_steps, window_size):
-    fake = FakeClient(script)
-    app = build_graph(fake, "fake", max_steps, window_size=window_size)
-    final = asyncio.run(app.ainvoke(initial_state("测试"), {"recursion_limit": recursion_limit(max_steps)}))
-    return fake, final
-
-
-def test_llm_node_uses_window():
-    """一轮里连调 4 次工具，第 5 次才回答。window_size=3。"""
-
-    def script(n, kw):
-        if n <= 4:
-            return reply(tool_calls=[note(f"call_{n}", "calculator", '{"expression": "1+1"}')])
-        return reply(content="好了")
-
-    fake, final = run_graph(script, max_steps=8, window_size=3)
-    assert len(final["messages"]) == 2 + 4 * 2 + 1, "托盘要整本保留（system、user、4×(纸条+回执)、回答），不能被裁"
-    for i, call in enumerate(fake.calls, 1):
-        assert call["messages"][0]["role"] == "system", f"第 {i} 次问 LLM，第一条不是 system"
-        assert len(call["messages"]) <= 5, f"第 {i} 次问 LLM 发了 {len(call['messages'])} 条，window_size=3 最多 5 条"
-        assert call["messages"][1] == {"role": "user", "content": "测试"}, f"第 {i} 次问 LLM 时，用户的问题不在 system 后面（规矩 ④）"
-    before_last_call = final["messages"][:-1]
-    assert fake.calls[-1]["messages"] == window(before_last_call, 3), "llm 工位交给 LLM 的应该是 window(托盘, window_size)"
-    assert fake.calls[-1].get("tools"), "llm 工位还要带工具清单"
-
-
-def test_fallback_node_uses_window():
-    """每次都开纸条，max_steps=3 → 保险丝断，走兜底。window_size=3。"""
-    fake, final = run_graph(
-        lambda n, kw: reply(content="兜底回答") if n == 4 else reply(tool_calls=[note(f"call_{n}", "calculator", '{"expression": "1+1"}')]),
-        max_steps=3,
-        window_size=3,
-    )
-    last = fake.calls[-1]
-    assert not last.get("tools"), "兜底那次不带工具清单"
-    assert last["messages"][-1] == {"role": "user", "content": FALLBACK_HINT}, "兜底提示要拼在最后"
-    assert last["messages"] == window(final["messages"][:-1], 3) + [{"role": "user", "content": FALLBACK_HINT}], \
-        "fallback 工位交给 LLM 的应该是 window(托盘, window_size) + 兜底提示"
-    assert all(m["content"] != FALLBACK_HINT for m in final["messages"]), "兜底提示不能进托盘"

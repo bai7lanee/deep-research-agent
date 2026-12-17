@@ -67,3 +67,10 @@ def test_does_not_modify_tray():
     tray = copy.deepcopy(TRAY)
     context(tray, "一段摘要", 6)
     assert tray == TRAY, "context 改了托盘！最容易犯的是直接改了 system 那条字典的 content"
+
+
+def test_only_system_no_user():
+    """托盘里一条 user 都没有（只有 system）：没有要钉的问题，不能报错。"""
+    only = [TRAY[0]]
+    assert context(only, "", 1) == only
+    assert context(only, "一段摘要", 1)[0] == merged_system(only, "一段摘要")
