@@ -21,6 +21,7 @@ from openai import AsyncOpenAI
 
 from app.checkpoint import this_turn, turn_input
 from app.graph_agent import build_graph, recursion_limit
+from app.memory import DEFAULT_USER, MemoryStore
 
 PREVIEW_CHARS = (
     300  # 工具结果可能很长（RAG 一次返回好几段文档），推给前端只看开头这么多字
@@ -99,6 +100,8 @@ async def run_graph_turn_stream(
     model: str,
     max_steps: int,
     checkpointer,
+    user_id: str = DEFAULT_USER,
+    memory: MemoryStore | None = None,
 ) -> AsyncIterator[tuple[str, Any]]:
     """TODO：和 checkpoint.run_graph_turn 做同一件事，区别是【边跑边吐】。
 
@@ -118,9 +121,9 @@ async def run_graph_turn_stream(
       - 一个字典只有一个键时，拆开它：for node, update in chunk.items(): ...
       - 第 1 步读到的是快照对象 snapshot，托盘在 snapshot.values；第 3 步也一样
     """
-    app = build_graph(client, model, max_steps, checkpointer=checkpointer)
+    app = build_graph(client, model, max_steps, checkpointer=checkpointer, memory=memory)
     config = {
-        "configurable": {"thread_id": thread_id},
+        "configurable": {"thread_id": thread_id, "user_id": user_id},  # D6-5：user_id 和 thread_id 坐同一趟车
         "recursion_limit": recursion_limit(max_steps),
     }
     snapshot = await app.aget_state(config)

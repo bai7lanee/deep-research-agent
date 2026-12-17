@@ -13,7 +13,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 from app.agent_core import AgentRun
 from app.checkpoint import SERDE
 from app.db import get_session
-from app.llm import get_agent, get_checkpointer, get_client
+from app.memory import MemoryStore
+from app.llm import get_memory, get_agent, get_checkpointer, get_client
 from app.main import app
 from app.models import Conversation, Message, ToolCall
 from tests.db_helpers import all_rows, count, make_test_db
@@ -21,14 +22,16 @@ from tests.test_agent_core import FakeClient, note, reply
 
 
 class FakeAgent:
-    """假 Agent：记下每次被调用时拿到的 (问题, thread_id)，返回一轮最简单的问答。"""
+    """假 Agent：记下每次被调用时拿到的 (问题, thread_id)，返回一轮最简单的问答。D6-5：user_id 另记在 users 里。"""
 
     def __init__(self, fail: bool = False):
         self.calls: list[tuple[str, str]] = []
+        self.users: list[str] = []
         self.fail = fail
 
-    async def __call__(self, question: str, thread_id: str) -> AgentRun:
+    async def __call__(self, question: str, thread_id: str, user_id: str = "default") -> AgentRun:
         self.calls.append((question, thread_id))
+        self.users.append(user_id)
         if self.fail:
             raise RuntimeError("LLM 超时了（模拟）")
         return AgentRun(
@@ -46,6 +49,7 @@ def db(tmp_path):
             yield s
 
     app.dependency_overrides[get_session] = test_session
+    app.dependency_overrides[get_memory] = lambda: MemoryStore(sm)  # D6-5：档案柜也用测试库，不连真的 PostgreSQL
     yield sm
     app.dependency_overrides.clear()
 
@@ -160,3 +164,12 @@ def test_end_to_end_two_turns_with_memory(db):
     assert [m.role for m in msgs] == ["user", "assistant", "tool", "assistant", "user", "assistant"], \
         "账本里每条消息只出现一次（任务 C 的成果）"
     assert n_calls == 1
+
+
+# ─────────────── D6-5：user_id 从请求体传到 Agent ───────────────
+
+
+def test_user_id_reaches_agent(client, fake_agent):
+    client.post("/chat", json={"message": "你好", "user_id": "u-9"})
+    client.post("/chat", json={"message": "你好"})
+    assert fake_agent.users == ["u-9", "default"], "请求体里的 user_id 要原样交给 Agent；不传就是 default"

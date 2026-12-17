@@ -3,6 +3,9 @@ from pydantic import BaseModel, Field
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     conversation_id: int | None = None   # D4：不传就新建会话；传了就记到这个会话下（上下文记忆是 D6 的事）
+    # D6-5：谁在说话（长期记忆按它找）。项目没有登录，前端在浏览器里存一个固定编号；不传就是 "default"。
+    # 注意：没有登录时客户端可以随便报编号，这个漏洞要等以后加登录才能补。但至少 LLM 和网页内容改不了它。
+    user_id: str = Field(default="default", min_length=1, max_length=100)
 
 class ChatResponse(BaseModel):
     answer: str

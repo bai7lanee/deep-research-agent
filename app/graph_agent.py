@@ -18,6 +18,7 @@ import operator
 import time
 from typing import Annotated, TypedDict
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from openai import AsyncOpenAI
 
@@ -32,6 +33,7 @@ from app.agent_core import (
     run_tool,
     tool_schema,
 )
+from app.memory import REMEMBER_TOOL, MemoryStore, run_remember, user_of  # noqa: F401  D6-5：run_remember 给 tools_node 用
 from app.tools import TOOLS
 
 
@@ -86,14 +88,15 @@ def window(messages: list[dict], n: int) -> list[dict]:
     while tail and tail[0]["role"] == "tool":
         tail = tail[1:]
 
-    ans = 1
+    # 找不到 user 时用 1 保底：托盘 [1] 一定是第一条 user（turn_input 保证）
+    last_user = 1
     for i in range(len(messages) - 1, 0, -1):
         if messages[i]["role"] == "user":
-            ans = i
+            last_user = i
             break
-    if ans >= len(messages) - len(tail):
+    if last_user >= len(messages) - len(tail):
         return [messages[0]] + tail
-    return [messages[0]] + [messages[ans]] + tail
+    return [messages[0]] + [messages[last_user]] + tail
 
 
 # ═══════════════════════ 第 1.6 部分：摘要压缩的切点（D6-4 第 1 步） ═══════════════════════
@@ -103,7 +106,7 @@ SUMMARY_BATCH = 10  # K：书签之后攒够 n + K 条，就把最老的 K 条�
 
 
 def compress_cut(messages: list[dict], summarized: int, n: int, k: int) -> int | None:
-    """D6-4（你来写）：判断要不要压缩；要压，就返回新书签的位置，不压返回 None。
+    """判断要不要压缩；要压，就返回新书签的位置，不压返回 None。
 
     messages    托盘里整本 messages（[0] 是 system）
     summarized  书签：messages[1:summarized] 已经压进了摘要，messages[summarized:] 是窗口（原文交给 LLM）
@@ -118,9 +121,6 @@ def compress_cut(messages: list[dict], summarized: int, n: int, k: int) -> int |
          后面没有 user（一轮里正在连着调工具）→ 退回规矩 ③，只跳过回执。
          这时摘要员确实看不到回答，但这一轮本来就还没结束，下次压缩时回答会跟着进来，滚动摘要会补上。
          代价：一次可能压掉不止 k 条，窗口会比 n 条少（真机验收第 4 轮：切点 8 → 11，窗口只剩 1 条）。
-
-    例子（真机验收 sum-1 第 4 轮，n=4、k=2，书签 6，托盘 12 条）：
-      切点 6+2 = 8 是纸条（不是 user）→ 往后找 user → [11] → 返回 11，压 [6..10]（问"几点"和它的回答一起进摘要）
 
     提示：
       - 窗口有几条，用 len(messages) 和书签怎么算？
@@ -147,13 +147,20 @@ def compress_cut(messages: list[dict], summarized: int, n: int, k: int) -> int |
 
 
 # 真机验收后改过：①说明摘要只是背景，和后面原文冲突时以原文为准；②别模仿摘要的格式来回答（第 4 轮就照抄了摘要的标题和列表）
+MEMORY_PREFIX = "关于这位用户，你在之前的对话里记住了这些（长期记忆）：\n"
+
 SUMMARY_PREFIX = (
     "以下是更早对话的摘要，只作背景参考（那些消息已经压缩，不再逐条给出）。"
     "如果摘要和后面的原文对话有出入，以原文为准。回答用户时照常直接回答，不要模仿摘要的写法：\n"
 )
 
 
-def context(messages: list[dict], summary: str, summarized: int) -> list[dict]:
+def context(
+    messages: list[dict],
+    summary: str,
+    summarized: int,
+    memories: list[str] | None = None,
+) -> list[dict]:
     """从托盘拼出交给 LLM 的那一份，托盘一条都不动。
 
     结果的样子：
@@ -163,6 +170,14 @@ def context(messages: list[dict], summary: str, summarized: int) -> list[dict]:
 
     为什么摘要接进 system，而不是单独再放一条 system？
       有的模型接口对"中间夹着第二条 system"支持得不好，合并进第一条最稳。效果一样：都是临时拼的，不进托盘。
+
+    D6-5（你来加）：memories 是这个用户的长期记忆（一个字符串列表），也临时接进 system 的 content：
+      system 原文
+      + "\n\n" + MEMORY_PREFIX + 每条记忆一行，行首 "- "（多条之间用 "\n" 连起来）   ← 有记忆才接
+      + "\n\n" + SUMMARY_PREFIX + 摘要                                               ← 有摘要才接
+      记忆在摘要前面：先说"你是谁、要什么"，再说"之前聊了什么"。
+      例子：memories=["用户叫小明", "回答要简短"]、summary="" →
+        "sys\n\n关于这位用户…（长期记忆）：\n- 用户叫小明\n- 回答要简短"
 
     D6-3 的规矩还剩哪些（检查题 3）：
       ② 最近 n 条 → 不要了，窗口从书签开始，大小由 compress_cut 管
@@ -176,19 +191,21 @@ def context(messages: list[dict], summary: str, summarized: int) -> list[dict]:
       - 摘要是空字符串 "" 时，不要接任何东西（system 原样）
     """
     system_message = {"role": "system", "content": messages[0]["content"]}
-    if summary:
-        system_message = {
-            "role": "system",
-            "content": messages[0]["content"] + "\n\n" + SUMMARY_PREFIX + summary,
-        }
 
-    ans = None
+    if memories:
+        system_message["content"] += "\n\n" + MEMORY_PREFIX
+        system_message["content"] += "\n".join("- " + fact for fact in memories)
+
+    if summary:
+        system_message["content"] += "\n\n" + SUMMARY_PREFIX + summary
+
+    last_user = None  # 这一轮的问题（最后一条 user）的下标；None = 托盘里没有 user
     for i in range(len(messages) - 1, 0, -1):
         if messages[i]["role"] == "user":
-            ans = i
+            last_user = i
             break
-    if ans is not None and ans < summarized:
-        return [system_message] + [messages[ans]] + messages[summarized:]
+    if last_user is not None and last_user < summarized:
+        return [system_message] + [messages[last_user]] + messages[summarized:]
     return [system_message] + messages[summarized:]
 
 
@@ -260,6 +277,7 @@ def build_graph(
     checkpointer=None,
     window_size: int = WINDOW_SIZE,
     summary_batch: int = SUMMARY_BATCH,
+    memory: MemoryStore | None = None,
 ):
     """造一张图并 compile 成可以运行的 app。
 
@@ -270,13 +288,17 @@ def build_graph(
 
     window_size、summary_batch：D6-4 里就是 compress_cut 的 n 和 k（窗口平时 n 条，攒到 n+k 条压一次）。
     托盘照旧整本保留，交给 LLM 的是 context(...) 拼出来的那一份。
+    memory：D6-5 的档案柜（MemoryStore）。None = 不开长期记忆（单元测试、对拍、命令行试跑都不传）。
+      传了就多给 LLM 一个 remember 工具。工位用 user_of(config) 拿到这次请求的 user_id。
 
     工位的规矩：收到 state（托盘，像字典一样用 state["格子名"] 读），
                返回一个 dict（改单），只写【要改的格子】和【新的东西】，不要把整个托盘交回去。
     """
     tools = [tool_schema(t) for t in TOOLS.values()]  # 工具清单（菜单），和手写版一样
+    if memory is not None:
+        tools.append(tool_schema(REMEMBER_TOOL))  # D6-5：开了长期记忆才给 remember
 
-    async def llm_node(state: AgentState) -> dict:
+    async def llm_node(state: AgentState, config: RunnableConfig) -> dict:
         """问一次 LLM（带工具清单），把回复追加进 messages，steps 加 1。
 
         TODO（D6-4 第 2 步，你来改）：
@@ -286,26 +308,29 @@ def build_graph(
              （被压的那一段是从哪到哪？用下标写出来）
           4. 用【局部变量】里的摘要和书签拼 context(...) 交给 LLM（工位看不到自己的改单，不能再读 state）
           5. 改单：新回复和 steps 照旧；压了的话，再加上 summary 和 summarized 两格
+
+        TODO（D6-5，你来改）：拼 context 之前读出这个用户的记忆，作为第 4 个参数交给 context。
+          user_id = user_of(config)；memory 是 None（没开长期记忆）时就当没有记忆（空列表）。
         """
         messages = state["messages"]
         summary = state.get("summary", "")
         summarized = state.get("summarized", 1)
 
+        user_id = user_of(config)
+        if memory is not None:
+            memories = await memory.load(user_id)
+        else:
+            memories = []
+
         cut = compress_cut(messages, summarized, window_size, summary_batch)
         if cut is not None:
-            new_summarized = compress_cut(
-                messages, summarized, window_size, summary_batch
-            )
-            summary = await summarize(
-                client,
-                model,
-                summary,
-                messages[summarized:new_summarized],
-            )
-            summarized = new_summarized
+            summary = await summarize(client, model, summary, messages[summarized:cut])
+            summarized = cut
 
         resp = await client.chat.completions.create(
-            model=model, messages=context(messages, summary, summarized), tools=tools
+            model=model,
+            messages=context(messages, summary, summarized, memories),
+            tools=tools,
         )
         msg = [assistant_to_dict(resp.choices[0].message)]
         steps = state["steps"] + 1
@@ -318,8 +343,12 @@ def build_graph(
             }
         return {"messages": msg, "steps": steps}
 
-    async def tools_node(state: AgentState) -> dict:
-        """执行最后一条消息里的所有纸条，每张纸条：计时、run_tool、做 ToolLog、做一条 tool 消息。"""
+    async def tools_node(state: AgentState, config: RunnableConfig) -> dict:
+        """执行最后一条消息里的所有纸条，每张纸条：计时、run_tool、做 ToolLog、做一条 tool 消息。
+
+        TODO（D6-5，你来改）：纸条是 remember、而且开了长期记忆（memory 不是 None）时，
+          不走 run_tool，改成 await run_remember(memory, user_of(config), 参数)。其余照旧（计时、ToolLog、tool 消息都一样）。
+        """
         messages = []
         tool_logs = {}
         for call in state["messages"][-1]["tool_calls"]:
@@ -327,7 +356,11 @@ def build_graph(
             tool_args = call["function"]["arguments"]
 
             start = time.perf_counter()
-            result = await run_tool(tool_name, tool_args)
+            if tool_name == "remember" and memory is not None:
+                result = await run_remember(memory, user_of(config), tool_args)
+            else:
+                result = await run_tool(tool_name, tool_args)
+
             end = time.perf_counter()
             tool_log = ToolLog(
                 llm_call_id=call["id"],
@@ -344,19 +377,28 @@ def build_graph(
             )
         return {"messages": messages, "tool_logs": tool_logs}
 
-    async def fallback_node(state: AgentState) -> dict:
+    async def fallback_node(state: AgentState, config: RunnableConfig) -> dict:
         """保险丝断了。临时拼上兜底提示 FALLBACK_HINT（一条 user 消息），再问一次 LLM（【不带】工具清单），
         回答末尾加上 FALLBACK_NOTE，作为一条 assistant 消息。
 
         TODO（D6-4 第 2 步，你来改）：交给 LLM 的换成 context(...) + hint。兜底这一步只拼、不压。
+        TODO（D6-5，你来改）：和 llm_node 一样，把这个用户的记忆交给 context。
         """
         messages = state["messages"]
         summary = state.get("summary", "")
         summarized = state.get("summarized", 1)
+
+        user_id = user_of(config)
+        if memory is not None:
+            memories = await memory.load(user_id)
+        else:
+            memories = []
+
         hint = [{"role": "user", "content": FALLBACK_HINT}]
 
         resp = await client.chat.completions.create(
-            model=model, messages=context(messages, summary, summarized) + hint
+            model=model,
+            messages=context(messages, summary, summarized, memories) + hint,
         )
         # 在兜底回答的末尾加上 FALLBACK_NOTE
         final = resp.choices[0].message.content + FALLBACK_NOTE

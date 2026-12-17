@@ -49,3 +49,15 @@ class ToolCall(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class UserMemory(Base):
+    """D6-5 长期记忆（常客档案卡）：一行 = 一个用户的一条事实。按 user_id 找，跨所有对话。"""
+
+    __tablename__ = "user_memories"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(100), index=True)
+    content: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

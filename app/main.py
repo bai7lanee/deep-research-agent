@@ -93,7 +93,7 @@ async def chat(
       回忆 D4：flush 是"先拿到编号、还没结账"，commit 是"结账"。请求出错时，没结账的东西会怎样？
     """
 
-    run = await agent(req.message, str(conversation_id))
+    run = await agent(req.message, str(conversation_id), req.user_id)
     await save_run(session, run, conversation_id)
     return ChatResponse(answer=run.answer, conversation_id=conversation_id)
 
@@ -120,7 +120,7 @@ async def chat_stream(
       没 commit 的会话会怎样？（和 /chat 出错时一样，回忆 D5 的 flush vs commit）
     """
     try:
-        async for kind, item in agent(req.message, str(conversation_id)):
+        async for kind, item in agent(req.message, str(conversation_id), req.user_id):
             if kind == "step":
                 yield ServerSentEvent(data=item, event="step")
             elif kind == "done":

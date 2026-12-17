@@ -53,6 +53,19 @@
 
 let conversationId = null;   // 当前对话编号。null = 新对话；done 事件会带回编号
 
+// ═══ 脚手架（D6-5）：用户编号。第一次打开页面时随机造一个，存进浏览器的 localStorage，
+//     之后刷新、开新对话都用同一个 —— 长期记忆按它找。（localStorage 偶尔不可用，就退回 "default"）
+let userId = "default";
+try {
+  userId = localStorage.getItem("user_id");
+  if (!userId) {
+    userId = "u-" + Math.random().toString(36).slice(2, 10);
+    localStorage.setItem("user_id", userId);
+  }
+} catch (e) {
+  userId = "default";
+}
+
 // ═══════════ 脚手架：往页面上加一行 ═══════════
 const log = document.getElementById("log");
 
@@ -67,7 +80,7 @@ function addLine(kind, text) {
 
 function showConversation() {
   document.getElementById("conv").textContent =
-    conversationId === null ? "新对话" : `会话 #${conversationId}`;
+    (conversationId === null ? "新对话" : `会话 #${conversationId}`) + `　用户 ${userId}`;
 }
 
 // ═══════════ 脚手架：边收边切 SSE（缓冲区） ═══════════
@@ -139,7 +152,7 @@ async function send(text) {
   addLine("user", text);
 
   // ═══ TODO ③（你来写）：请求体。第一轮没有编号；之后要带上 conversation_id（键名和 ChatRequest 一样） ═══
-  const body = { message: text, "conversation_id": conversationId};
+  const body = { message: text, "conversation_id": conversationId, "user_id": userId };   // D6-5：带上用户编号
 
   const res = await fetch("/chat/stream", {
     method: "POST",

@@ -23,6 +23,7 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from openai import AsyncOpenAI
 
 from app.agent_core import SYSTEM_PROMPT, AgentRun
+from app.memory import DEFAULT_USER, MemoryStore
 from app.graph_agent import SUMMARY_BATCH, WINDOW_SIZE, build_graph, recursion_limit
 
 
@@ -141,14 +142,16 @@ async def run_graph_turn(
     checkpointer,
     window_size: int = WINDOW_SIZE,
     summary_batch: int = SUMMARY_BATCH,
+    user_id: str = DEFAULT_USER,
+    memory: MemoryStore | None = None,
 ) -> AgentRun:
     """在 thread_id 这条对话上跑一轮。返回的 AgentRun 只包含【这一轮新增】的消息和工具日志（this_turn）。"""
     app = build_graph(
         client, model, max_steps, checkpointer=checkpointer,
-        window_size=window_size, summary_batch=summary_batch,
+        window_size=window_size, summary_batch=summary_batch, memory=memory,
     )
     config = {
-        "configurable": {"thread_id": thread_id},
+        "configurable": {"thread_id": thread_id, "user_id": user_id},  # D6-5：user_id 和 thread_id 坐同一趟车
         "recursion_limit": recursion_limit(max_steps),
     }
     snapshot = await app.aget_state(

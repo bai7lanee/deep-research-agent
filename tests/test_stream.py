@@ -13,7 +13,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 from app.agent_core import FALLBACK_NOTE, AgentRun, ToolLog
 from app.checkpoint import SERDE, run_graph_turn
 from app.db import get_session
-from app.llm import get_checkpointer, get_client, get_stream_agent
+from app.memory import MemoryStore
+from app.llm import get_memory, get_checkpointer, get_client, get_stream_agent
 from app.main import app
 from app.models import Conversation, Message, ToolCall
 from app.stream import PREVIEW_CHARS, run_graph_turn_stream, to_event
@@ -161,10 +162,12 @@ class FakeStreamAgent:
 
     def __init__(self, fail: bool = False):
         self.calls: list[tuple[str, str]] = []
+        self.users: list[str] = []
         self.fail = fail
 
-    async def __call__(self, question: str, thread_id: str):
+    async def __call__(self, question: str, thread_id: str, user_id: str = "default"):
         self.calls.append((question, thread_id))
+        self.users.append(user_id)
         yield "step", {"node": "llm", "content": None, "tool_calls": [{"name": "calculator", "arguments": "{}"}]}
         if self.fail:
             raise RuntimeError("LLM 超时了（模拟）")
@@ -184,6 +187,7 @@ def db(tmp_path):
             yield s
 
     app.dependency_overrides[get_session] = test_session
+    app.dependency_overrides[get_memory] = lambda: MemoryStore(sm)  # D6-5：档案柜也用测试库，不连真的 PostgreSQL
     yield sm
     app.dependency_overrides.clear()
 
@@ -255,3 +259,11 @@ def test_stream_end_to_end(db):
 
     assert [m.role for m in asyncio.run(all_rows(db, Message))] == ["user", "assistant", "tool", "assistant"] * 2
     assert asyncio.run(count(db, ToolCall)) == 2
+
+
+# ─────────────── D6-5：user_id 从请求体传到流式 Agent ───────────────
+
+
+def test_stream_user_id_reaches_agent(client, agent):
+    client.post("/chat/stream", json={"message": "A", "user_id": "u-7"})
+    assert agent.users == ["u-7"]
