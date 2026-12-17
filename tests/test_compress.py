@@ -50,9 +50,9 @@ def test_cut_moves_past_receipts():
     assert compress_cut(msgs, 1, 20, 10) == 13, "切点 11 是回执，要往后挪到 13，让 [10][11][12] 一起进摘要"
 
 
-def test_cut_on_assistant_with_calls_is_fine():
+def test_cut_on_assistant_moves_to_next_user():
     msgs = with_tools_at_10()
-    assert compress_cut(msgs, 1, 20, 9) == 10, "k=9 时切点是 [10] 纸条本身，不用挪（纸条和回执都留在窗口里）"
+    assert compress_cut(msgs, 1, 20, 9) == 13, "规矩 ④：k=9 时切点 [10] 是纸条，不是 user → 往后挪到下一条 user [13]"
 
 
 # ─────────────── 第 3 关：规矩总检查 + 不改托盘 ───────────────
@@ -69,10 +69,34 @@ def test_rules_hold():
                     assert cut is None, "不够 n+k 条应该返回 None" + where
                     continue
                 assert cut is not None, "够 n+k 条应该返回新书签" + where
-                assert summarized + k <= cut <= len(msgs), f"新书签 {cut} 应该在 书签+k 和 len(messages) 之间" + where
-                if cut < len(msgs):
-                    assert msgs[cut]["role"] != "tool", f"新书签 {cut} 落在了回执上" + where
-                    assert cut == summarized + k or msgs[cut - 1]["role"] == "tool", "只有跳过回执时才往后挪" + where
+                start = summarized + k
+                users = [i for i in range(start, len(msgs)) if msgs[i]["role"] == "user"]
+                if users:
+                    assert cut == users[0], f"后面有 user，应该切在第一条 user [{users[0]}] 上，实际 {cut}" + where
+                else:
+                    want = start
+                    while want < len(msgs) and msgs[want]["role"] == "tool":
+                        want += 1
+                    assert cut == want, f"后面没有 user，应该退回规矩 ③（跳过回执）→ {want}，实际 {cut}" + where
+
+
+def sum1_tray() -> list[dict]:
+    """真机验收 sum-1 第 4 轮开始时的托盘（12 条）。"""
+    return [
+        S(),
+        U("我叫小明…"), A("好的，小明…"),
+        U("帮我算 23*47"), A(calls=["c1"]), T("c1", "1081"), A("23×47=1081…"),
+        U("现在几点？"), A(calls=["c2"]), T("c2", "20:27"), A("现在是…20:27"),
+        U("我叫什么？…"),
+    ]
+
+
+def test_real_bug_question_and_answer_stay_together():
+    """真机验收第 4 轮：原来切在 8，把"现在几点？"[7] 压进摘要、回答 [10] 留在窗口 → 摘要说"尚未回应"。"""
+    msgs = sum1_tray()
+    cut = compress_cut(msgs, 6, 4, 2)
+    assert cut == 11, f"切点 8 不是 user，应该往后挪到 [11]，实际 {cut}"
+    assert msgs[7] in msgs[6:cut] and msgs[10] in msgs[6:cut], "问 [7] 和答 [10] 要一起进摘要"
 
 
 def test_does_not_modify_messages():

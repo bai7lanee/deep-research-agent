@@ -169,3 +169,18 @@ def test_old_snapshot_without_new_fields():
     roles, final = run(lambda k, kw: reply(content="好"), 8, 4, 2, state=old_state)
     assert len(roles.summary_calls) == 1, "从书签 1 开始算，窗口 7 条 ≥ 6，要压一次"
     assert final["summary"] == "摘要v1" and final["summarized"] == 3
+
+
+# ─────────────── 第 5 关：真机验收的 bug（问和答不能拆开） ───────────────
+
+
+def test_real_bug_summarizer_sees_question_and_answer():
+    from tests.test_compress import sum1_tray
+
+    state = {"messages": sum1_tray(), "tool_logs": {}, "steps": 0, "summary": "小明，关心 TiDB", "summarized": 6}
+    roles, final = run(lambda k, kw: reply(content="你叫小明"), 8, 4, 2, state=state)
+    assert len(roles.summary_calls) == 1
+    text = roles.summary_calls[0]["messages"][1]["content"]
+    assert "现在几点" in text and "20:27" in text, "问题和它的回答要一起交给摘要员"
+    assert final["summarized"] == 11
+    assert roles.agent_calls[0]["messages"][1:] == [final["messages"][11]], "压完后窗口只剩这一轮的问题"

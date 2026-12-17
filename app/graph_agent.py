@@ -113,6 +113,14 @@ def compress_cut(messages: list[dict], summarized: int, n: int, k: int) -> int |
       ① 书签之后不到 n + k 条 → 不压，返回 None
       ② 够了 → 切点 = 书签 + k（最老的 k 条压进摘要）
       ③ 切点不能落在 tool 回执上（检查题 3）：往后挪，让回执和它的纸条一起进摘要
+      ④ （真机验收后加，Claude 写）问和答不能拆开：切点优先往后挪到下一条 user 上，
+         这样每一轮的"问 + 纸条 + 回执 + 回答"整轮进摘要，摘要员不会看到问题却看不到回答。
+         后面没有 user（一轮里正在连着调工具）→ 退回规矩 ③，只跳过回执。
+         这时摘要员确实看不到回答，但这一轮本来就还没结束，下次压缩时回答会跟着进来，滚动摘要会补上。
+         代价：一次可能压掉不止 k 条，窗口会比 n 条少（真机验收第 4 轮：切点 8 → 11，窗口只剩 1 条）。
+
+    例子（真机验收 sum-1 第 4 轮，n=4、k=2，书签 6，托盘 12 条）：
+      切点 6+2 = 8 是纸条（不是 user）→ 往后找 user → [11] → 返回 11，压 [6..10]（问"几点"和它的回答一起进摘要）
 
     提示：
       - 窗口有几条，用 len(messages) 和书签怎么算？
@@ -123,6 +131,13 @@ def compress_cut(messages: list[dict], summarized: int, n: int, k: int) -> int |
     if length_window < n + k:
         return None
     new_summarized = summarized + k
+
+    # 规矩 ④（Claude 写）：优先切在下一条 user 上，问和答整轮进摘要
+    for i in range(new_summarized, len(messages)):
+        if messages[i]["role"] == "user":
+            return i
+
+    # 后面没有 user：退回规矩 ③，只跳过回执
     while new_summarized < len(messages) and messages[new_summarized]["role"] == "tool":
         new_summarized += 1
     return new_summarized
@@ -131,7 +146,11 @@ def compress_cut(messages: list[dict], summarized: int, n: int, k: int) -> int |
 # ═══════════════════════ 第 1.7 部分：拼出交给 LLM 的那一份（D6-4 第 2 步） ═══════════════════════
 
 
-SUMMARY_PREFIX = "以下是更早对话的摘要（那些消息已经压缩，不再逐条给出）：\n"
+# 真机验收后改过：①说明摘要只是背景，和后面原文冲突时以原文为准；②别模仿摘要的格式来回答（第 4 轮就照抄了摘要的标题和列表）
+SUMMARY_PREFIX = (
+    "以下是更早对话的摘要，只作背景参考（那些消息已经压缩，不再逐条给出）。"
+    "如果摘要和后面的原文对话有出入，以原文为准。回答用户时照常直接回答，不要模仿摘要的写法：\n"
+)
 
 
 def context(messages: list[dict], summary: str, summarized: int) -> list[dict]:
@@ -176,10 +195,15 @@ def context(messages: list[dict], summary: str, summarized: int) -> list[dict]:
 # ═══════════════════════ 第 1.8 部分：摘要员（D6-4 第 2 步，脚手架） ═══════════════════════
 
 
+# 真机验收后改过：原来的"保留还没完成的任务"让摘要员把"只看到问题、没看到回答"写成了"尚未回应，待处理"。
+# 现在告诉它：你看到的只是一段，后面还有；只记发生过的事，不下"没回答"的结论。
 SUMMARY_SYSTEM_PROMPT = (
     "你是对话摘要员。把【旧摘要】和【新增对话】合并成一份新的摘要，供助手以后回顾。"
-    "要求：保留用户的身份、偏好和要求；保留已经确认的结论、数字和查到的关键事实；保留还没完成的任务；"
-    "去掉寒暄和工具调用的过程细节。用中文，不超过 300 字，只输出摘要本身。"
+    "注意：【新增对话】只是整段对话里被归档的一段，后面还有内容没有给你看；"
+    "在这一段里没看到回答，不代表没有回答，不要写“尚未回应”“待处理”之类的判断，只记录这一段里确实发生的事。"
+    "要求：保留用户的身份、偏好和要求；保留已经确认的结论、数字和查到的关键事实；"
+    "保留用户明确交代、以后还要继续做的事；去掉寒暄和工具调用的过程细节。"
+    "用中文写成一段连续的文字，不要标题和列表，不超过 300 字，只输出摘要本身。"
 )
 SUMMARY_TOOL_CHARS = 1000  # 一条工具结果最多带多少字给摘要员（网页搜索结果可能很长）
 
