@@ -111,15 +111,17 @@ async def run_tool(name: str, arguments: str) -> str:
         return "\n".join(lines)
 
     try:
-        if inspect.iscoroutinefunction(tool.func):
+        if inspect.iscoroutinefunction(
+            tool.func
+        ):  # 这个函数是不是用 async def 定义的？ 是就返回 True
             return await tool.func(args)
         return await asyncio.to_thread(tool.func, args)
     except ToolInputError as e:
-        return "错误：工具的输入不行：" + str(e) + "\n" + HINT_FIX_ARGS
+        return f"错误：工具的输入不行：{e}\n{HINT_FIX_ARGS}"
     except Exception as e:
         if is_retryable(e):
-            return "错误：已经重试过的临时故障：" + str(e) + "\n" + HINT_UNAVAILABLE
-        return "错误：其他所有异常：" + str(e) + "\n" + HINT_DONT_RETRY
+            return f"错误：已经重试过的临时故障：{e}\n{HINT_UNAVAILABLE}"
+        return f"错误：工具执行时出错：{e}\n{HINT_DONT_RETRY}"
 
 
 # ═══════════════════════ 第 3 部分：ReAct 循环 ═══════════════════════
