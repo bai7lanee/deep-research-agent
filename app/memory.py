@@ -38,14 +38,16 @@ class MemoryStore:
         """按写入顺序，返回这个用户的全部记忆（只要文字）。"""
         async with self.sessionmaker() as s:
             rows = await s.scalars(
-                select(UserMemory.content).where(UserMemory.user_id == user_id).order_by(UserMemory.id)
+                select(UserMemory.content)
+                .where(UserMemory.user_id == user_id)
+                .order_by(UserMemory.id)
             )
             return list(rows)
 
     async def add(self, user_id: str, fact: str) -> None:
-        async with self.sessionmaker() as s:
-            s.add(UserMemory(user_id=user_id, content=fact))
-            await s.commit()
+        async with self.sessionmaker() as s:  # 46：自己开一个新窗口（新 session）
+            s.add(UserMemory(user_id=user_id, content=fact))  # 47：放进购物车
+            await s.commit()  # 48：当场结账
 
 
 # ─────────────── remember 工具 ───────────────
@@ -59,11 +61,17 @@ class RememberArgs(BaseModel):
 
     # extra="forbid"：LLM 多写一个参数（比如 user_id）就直接验收不通过。写到谁的档案，只由代码决定。
     model_config = ConfigDict(extra="forbid")
-    fact: str = Field(min_length=1, max_length=200, description="要记住的一条事实，用第三人称写成一句话，例如 '用户叫小明'")
+    fact: str = Field(
+        min_length=1,
+        max_length=200,
+        description="要记住的一条事实，用第三人称写成一句话，例如 '用户叫小明'",
+    )
 
 
 async def _never_called(args: RememberArgs) -> str:  # pragma: no cover
-    raise RuntimeError("remember 不走 run_tool：它要 user_id，由 tools_node 调 run_remember")
+    raise RuntimeError(
+        "remember 不走 run_tool：它要 user_id，由 tools_node 调 run_remember"
+    )
 
 
 # 只用来生成给 LLM 看的工具说明（tool_schema）。故意【不】登记进 TOOLS：
