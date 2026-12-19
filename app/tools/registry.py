@@ -20,6 +20,15 @@ class Tool:
     func: Callable[[Any], str | Awaitable[str]]   # 收到"验收过的表格"，返回文字结果；可以是普通函数，也可以是 async 函数
 
 
+class ToolInputError(Exception):
+    """D7：工具和 run_tool 之间的"暗号"——这次是 LLM 给的输入不行，改参数再调用就可能成功。
+
+    工具发现输入有问题时 raise ToolInputError("说清楚哪里不行，例如：除数不能为 0")。
+    run_tool 看到它，就把这句话原样转给 LLM，并让它改参数再试。
+    第三方库抛的 ValueError 等【不算】暗号：那不一定是 LLM 的错，改参数未必有用。
+    """
+
+
 TOOLS: dict[str, Tool] = {}       # 花名册：工具名 → Tool
 
 

@@ -10,9 +10,9 @@
 import httpx
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
-RAG_TIMEOUT = 10.0   # 秒。实测冷启动 4.12 秒，留出一倍多的余量（httpx 默认只等 5 秒，冷启动时太紧了）
-WEB_TIMEOUT = 15.0   # 秒。外部服务，网络更不稳定
-MAX_ATTEMPTS = 3     # 最多打几次电话（第 1 次 + 重试 2 次）
+RAG_TIMEOUT = 10.0  # 秒。实测冷启动 4.12 秒，留出一倍多的余量（httpx 默认只等 5 秒，冷启动时太紧了）
+WEB_TIMEOUT = 15.0  # 秒。外部服务，网络更不稳定
+MAX_ATTEMPTS = 3  # 最多打几次电话（第 1 次 + 重试 2 次）
 
 
 def is_retryable(exc: BaseException) -> bool:
@@ -36,8 +36,10 @@ def is_retryable(exc: BaseException) -> bool:
 
 # 给"打一次电话"的 async 函数戴上它，失败时就会按规则重拨。
 http_retry = retry(
-    retry=retry_if_exception(is_retryable),              # 什么情况下重拨：交给 is_retryable 判断
-    stop=stop_after_attempt(MAX_ATTEMPTS),               # 最多拨几次
-    wait=wait_exponential(multiplier=0.5, max=4),        # 两次之间等多久：0.5 秒、1 秒、2 秒……越等越久
-    reraise=True,                                        # 拨完还失败：抛出最后那个原始异常（不包成 tenacity 的 RetryError）
+    retry=retry_if_exception(is_retryable),  # 什么情况下重拨：交给 is_retryable 判断
+    stop=stop_after_attempt(MAX_ATTEMPTS),  # 最多拨几次
+    wait=wait_exponential(
+        multiplier=0.5, max=4
+    ),  # 两次之间等多久：0.5 秒、1 秒、2 秒……越等越久
+    reraise=True,  # 拨完还失败：抛出最后那个原始异常（不包成 tenacity 的 RetryError）
 )

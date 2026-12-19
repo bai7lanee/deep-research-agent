@@ -18,7 +18,8 @@ from typing import Any
 from openai import AsyncOpenAI
 from pydantic import ValidationError
 
-from app.tools import TOOLS, Tool
+from app.tools import TOOLS, Tool, ToolInputError
+from app.tools.resilience import is_retryable
 import inspect
 
 
@@ -56,35 +57,69 @@ def tool_schema(tool: Tool) -> dict:
 # ═══════════════════════ 第 2 部分：执行一张纸条 ═══════════════════════
 
 
+# D7：三句"下一步怎么做"（提示词，Claude 写）。run_tool 按错误的种类，在报错末尾接上其中一句。
+HINT_FIX_ARGS = "请按上面的说明改好参数，再调用一次；如果用户本来就要求这样做，就不要再调用，直接向用户说明原因。"
+HINT_UNAVAILABLE = "这个工具已经自动重试过几次，暂时不可用。不要再调用它：换一个合适的工具，或如实告诉用户这项服务暂时不可用。"
+HINT_DONT_RETRY = "这不是参数写错导致的，改参数也解决不了。不要再用同样的方式调用它：换一个合适的工具，或如实告诉用户出了问题。"
+
+
 async def run_tool(name: str, arguments: str) -> str:
     """执行一张纸条。**永远返回字符串，绝不抛异常。**
 
     name      —— LLM 写的工具名，例如 "calculator"
     arguments —— LLM 写的参数，是一段 JSON 字符串，例如 '{"expression": "23*47"}'
 
-    要处理三种出错情况，都返回以 "错误：" 开头、说清楚错在哪的文字：
-      1. name 不在 TOOLS 里（LLM 编了一个不存在的工具）
-      2. 参数没通过验收：用 args_model.model_validate_json(arguments)，
-         捕获 ValidationError（JSON 格式坏掉也会抛这个）
-      3. 工具函数执行时出错（比如 1/0）：捕获 Exception
+    D7 改造：报错是写给 LLM 看的，要回答"错在哪 / 正确是什么 / 下一步怎么做"，
+    并且都以"错误"开头（persistence 靠这个开头判断 status）。分四类：
+
+      1. name 不在 TOOLS 里 → 说出它写的名字和所有可用的工具名，让它从中重选
+      2. 参数没通过验收（ValidationError）→ 不要把 pydantic 的原文（英文、type=、网址）直接丢给 LLM：
+           - JSON 本身坏了：e.errors() 里 type 为 "json_invalid"
+           - 字段问题：从 e.errors() 取出 loc（哪个字段）和 msg/type（缺了、类型不对……）
+           - 附上这个工具要的字段名（tool.args_model.model_fields），最后接 HINT_FIX_ARGS
+      3. 工具执行时出错，按异常种类分三桶：
+           a. ToolInputError（工具说"输入不行"）→ 原样转述它的话 + HINT_FIX_ARGS
+           b. is_retryable(e) 为真（已经重试过的临时故障）→ 说明出错原因 + HINT_UNAVAILABLE
+           c. 其他所有异常（401、第三方库的 ValueError、代码 bug……）→ 说明出错原因 + HINT_DONT_RETRY
+         b、c 也要带上 str(e)，让 LLM 能如实转告用户。
 
     全都正常，就返回工具函数的结果。
     """
     if name not in TOOLS:
-        return f"错误：工具{name}不存在，可用的有 {list(TOOLS)}"
+        return f"错误：工具{name}不存在，可用的有 {list(TOOLS)}，下一步根据现有的工具进行调用"
     tool = TOOLS[name]
 
     try:
         args = tool.args_model.model_validate_json(arguments)
     except ValidationError as e:
-        return f"错误：参数格式不正确 - {e}"
+        errors = e.errors()
+        field_names = list(tool.args_model.model_fields)
+        if any(err["type"] == "json_invalid" for err in errors):
+            return f"错误：参数不是合法的 JSON。这个工具的字段有：{field_names}\n{HINT_FIX_ARGS}"
+
+        lines = ["错误：参数没有通过检查："]
+        for err in errors:
+            field = ".".join(
+                str(x) for x in err["loc"]
+            )  # ('items', 2, 'name') → 'items.2.name'
+            if err["type"] == "missing":
+                lines.append(f"- 缺少字段 {field}")
+            else:
+                lines.append(f"- 字段 {field} 的值不对：{err['msg']}")
+        lines.append(f"这个工具的字段有：{field_names}")
+        lines.append(HINT_FIX_ARGS)
+        return "\n".join(lines)
 
     try:
         if inspect.iscoroutinefunction(tool.func):
             return await tool.func(args)
         return await asyncio.to_thread(tool.func, args)
+    except ToolInputError as e:
+        return "错误：工具的输入不行：" + str(e) + "\n" + HINT_FIX_ARGS
     except Exception as e:
-        return f"错误：执行工具时出错 - {e}"
+        if is_retryable(e):
+            return "错误：已经重试过的临时故障：" + str(e) + "\n" + HINT_UNAVAILABLE
+        return "错误：其他所有异常：" + str(e) + "\n" + HINT_DONT_RETRY
 
 
 # ═══════════════════════ 第 3 部分：ReAct 循环 ═══════════════════════

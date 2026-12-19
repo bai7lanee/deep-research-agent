@@ -10,7 +10,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from app.tools.registry import tool
+from app.tools.registry import tool, ToolInputError
 
 
 # ─────────────── 计算器 ───────────────
@@ -19,15 +19,22 @@ from app.tools.registry import tool
 class CalculatorArgs(BaseModel):
     """计算一个数学表达式的值。只要涉及算术就用它，不要自己心算。"""
 
-    expression: str = Field(description="要计算的数学表达式，只能包含数字、+ - * / ** % 和括号，例如 '(3+5)*2'")
+    expression: str = Field(
+        description="要计算的数学表达式，只能包含数字、+ - * / ** % 和括号，例如 '(3+5)*2'"
+    )
 
 
 # 安全计算器：只认数字和加减乘除。千万不要用 eval()——LLM 写的字符串
 # 如果是 "__import__('os').system(...)"，eval 会照做。
 _OPS = {
-    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
-    ast.Div: operator.truediv, ast.Pow: operator.pow, ast.Mod: operator.mod,
-    ast.USub: operator.neg, ast.UAdd: operator.pos,
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.Pow: operator.pow,
+    ast.Mod: operator.mod,
+    ast.USub: operator.neg,
+    ast.UAdd: operator.pos,
 }
 
 
@@ -37,16 +44,25 @@ def _eval(node: ast.AST) -> float:
     if isinstance(node, ast.BinOp) and type(node.op) in _OPS:
         left, right = _eval(node.left), _eval(node.right)
         if isinstance(node.op, ast.Pow) and abs(right) > 100:
-            raise ValueError("指数太大")
-        return _OPS[type(node.op)](left, right)
+            raise ToolInputError("指数太大")
+        try:
+            result = _OPS[type(node.op)](left, right)
+            return result
+        except ZeroDivisionError as e:
+            raise ToolInputError("除数不能出现 0")
+
     if isinstance(node, ast.UnaryOp) and type(node.op) in _OPS:
         return _OPS[type(node.op)](_eval(node.operand))
-    raise ValueError("只支持数字、+ - * / ** % 和括号")
+    raise ToolInputError("只支持数字、+ - * / ** % 和括号")
 
 
 @tool(CalculatorArgs)
 def calculator(args: CalculatorArgs) -> str:
-    result = _eval(ast.parse(args.expression, mode="eval").body)
+    try:
+        tree = ast.parse(args.expression, mode="eval")  # 第 1 步：把文字解析成树
+    except SyntaxError:
+        raise ToolInputError("表达式不完整或者括号没配对，可以参考以下格式：(3+5)*2")
+    result = _eval(tree.body)  # 第 2 步：_eval 在树上算数
     return str(result)
 
 
