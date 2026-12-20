@@ -47,3 +47,15 @@ def test_summarize_tools():
     assert s["none"]["no_call"] == 0 and s["none"]["recall"] is None
     assert s["docs"]["exact"] == 1
     assert s["all"]["exact"] == 0.5 and s["all"]["tool_ok"] == 2 / 3
+
+
+def test_judge_v3_only_changes_unanswerable_clause():
+    """v3 只改不可回答题那一段：能答的题判分标准和 v2 一字不差。"""
+    from eval.run_agent_eval import JUDGE_SYSTEM, JUDGE_SYSTEM_V3, judge_version_for
+
+    assert JUDGE_SYSTEM_V3 != JUDGE_SYSTEM
+    assert "标注来自网络搜索" in JUDGE_SYSTEM_V3 and "标注来自网络搜索" not in JUDGE_SYSTEM
+    head = JUDGE_SYSTEM.split("不可回答题")[0]
+    assert JUDGE_SYSTEM_V3.startswith(head), "不可回答题之前的部分必须和 v2 完全一样"
+    assert judge_version_for({"type": "unanswerable_far"}) == "v3"
+    assert judge_version_for({"type": "real"}) == "v2"

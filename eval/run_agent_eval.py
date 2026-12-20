@@ -57,6 +57,30 @@ JUDGE_SYSTEM = (
 )
 JUDGE_HUMAN = "问题：{question}\n\n参考答案：{reference}\n\n系统回答：{answer}"
 
+# ── 阅卷 v3（D8，用户定的产品规则 b）：只改"不可回答题"那一段，其余和 v2 一字不差 ──
+# 理由（来自产品，不来自分数）：用户是用 TiDB 的人，问题不一定都在知识库里，所以允许 Agent 联网；
+# 但用户最怕答错，所以必须先说明"官方文档里没有"，再标明哪些来自网络，让用户自己判断可信度。
+# 纯 RAG 没有联网工具，说"没找到"在 v3 下照样算对。规则升版本 → 所有系统按 v3 重新阅卷（见 eval/rejudge_v3.py）。
+_V2_UNANSWERABLE = (
+    "不可回答题：如果参考答案说明知识库中没有相关内容，系统明确表示未找到就算正确；"
+    "说明未找到之后补充一些相关但不冒充答案的文档信息，也算正确；直接给出针对问题的具体答案算错误。\n"
+)
+_V3_UNANSWERABLE = (
+    "不可回答题（参考答案说明知识库中没有相关内容）：系统可以联网补充，但必须同时做到两点才算正确："
+    "① 明确说明 TiDB 官方文档或知识库中没有找到相关内容；② 之后给出的内容明确标注来自网络搜索（或其他非官方来源），"
+    "不冒充官方文档的结论。只说明未找到、不补充任何内容，也算正确。"
+    "没有说明文档中未找到就直接给出具体答案，或把网络上的内容说成文档里的内容，算错误。\n"
+)
+assert _V2_UNANSWERABLE in JUDGE_SYSTEM
+JUDGE_SYSTEM_V3 = JUDGE_SYSTEM.replace(_V2_UNANSWERABLE, _V3_UNANSWERABLE)
+UNANSWERABLE = ("unanswerable_near", "unanswerable_far")
+RAG_RUNS_FOR_V3 = ("route-k8-run1", "route-k8-run2")  # 纯 RAG 两遍的原始答案在 tidb 项目里
+
+
+def judge_version_for(q: dict) -> str:
+    """能答的题按 v2（和纯 RAG 那两遍一致），不可回答题按 v3。"""
+    return "v3" if q.get("type") in UNANSWERABLE else "v2"
+
 
 def load_jsonl(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -75,15 +99,16 @@ def parse_judge(text: str | None) -> dict:
     return {"correct": None, "reason": f"阅卷失败：{(text or '')[:200]}"}
 
 
-async def judge(client: AsyncOpenAI, model: str, q: dict, answer: str) -> dict:
+async def judge(client: AsyncOpenAI, model: str, q: dict, answer: str, version: str | None = None) -> dict:
+    version = version or judge_version_for(q)
     resp = await client.chat.completions.create(
         model=model,
         messages=[
-            {"role": "system", "content": JUDGE_SYSTEM},
+            {"role": "system", "content": JUDGE_SYSTEM_V3 if version == "v3" else JUDGE_SYSTEM},
             {"role": "user", "content": JUDGE_HUMAN.format(question=q["question"], reference=q["reference"], answer=answer)},
         ],
     )
-    return parse_judge(resp.choices[0].message.content)
+    return {**parse_judge(resp.choices[0].message.content), "judge_version": version}
 
 
 async def run_one(client: AsyncOpenAI, model: str, max_steps: int, q: dict, kind: str) -> dict:
@@ -233,7 +258,7 @@ def main() -> None:
         "model": s.deepseek_model,
         "max_steps": s.max_agent_steps,
         "system_prompt": SYSTEM_PROMPT,
-        "judge_version": JUDGE_VERSION,
+        "judge_version": "v2（能答的题）+ v3（不可回答题）",
         "tool_set": TOOL_SET_VERSION,
         "price": PRICE,
         "price_note": PRICE_NOTE,
