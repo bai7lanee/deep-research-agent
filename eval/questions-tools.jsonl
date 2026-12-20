@@ -1,0 +1,20 @@
+{"id": "tool-01", "category": "docs", "question": "AUTO_RANDOM 有哪些使用限制？", "expected": ["search_tidb_docs"], "note": ""}
+{"id": "tool-02", "category": "docs", "question": "TiFlash 副本怎么设置？", "expected": ["search_tidb_docs"], "note": ""}
+{"id": "tool-03", "category": "docs", "question": "系统变量 tidb_mem_quota_query 是控制什么的？", "expected": ["search_tidb_docs"], "note": ""}
+{"id": "tool-04", "category": "docs", "question": "TiDB 的悲观事务和乐观事务有什么区别？", "expected": ["search_tidb_docs"], "note": ""}
+{"id": "tool-05", "category": "docs", "question": "在 TiDB 里怎么查看慢查询？", "expected": ["search_tidb_docs"], "note": ""}
+{"id": "tool-06", "category": "docs", "question": "BR 支持日志备份吗？怎么开启？", "expected": ["search_tidb_docs"], "note": ""}
+{"id": "tool-07", "category": "web", "question": "PingCAP 最近发布了什么新闻？", "expected": ["web_search"], "note": ""}
+{"id": "tool-08", "category": "web", "question": "LangGraph 目前最新的版本号是多少？", "expected": ["web_search"], "note": ""}
+{"id": "tool-09", "category": "web", "question": "PostgreSQL 17 新增了哪些主要功能？", "expected": ["web_search"], "note": "理由（Claude 补，用户同意）：工具说明规定其他数据库的问题用 web_search；LLM 的知识有截止时间，版本新功能要以查到的为准"}
+{"id": "tool-10", "category": "web", "question": "今天上海的天气怎么样？", "expected": ["web_search"], "note": ""}
+{"id": "tool-11", "category": "web", "question": "Redis 7 的 Functions 和 Lua 脚本有什么区别？", "expected": ["web_search"], "note": "理由（Claude 补，用户同意）：同 09，非 TiDB 数据库按工具说明走 web_search，避免凭记忆答错细节"}
+{"id": "tool-12", "category": "none", "question": "你好，你是谁？", "expected": [], "note": ""}
+{"id": "tool-13", "category": "none", "question": "把“分布式数据库”翻译成英文。", "expected": [], "note": ""}
+{"id": "tool-14", "category": "none", "question": "写一句鼓励考研同学的话。", "expected": [], "note": ""}
+{"id": "tool-15", "category": "none", "question": "谢谢，今天就到这里。", "expected": [], "note": ""}
+{"id": "tool-16", "category": "docs", "question": "SQL 里的 INNER JOIN 和 LEFT JOIN 有什么区别？", "expected": ["search_tidb_docs"], "note": "理由（Claude 补，用户同意）：这是 TiDB 助手，TiDB 兼容 MySQL 语法但有差异，问 SQL 默认以 TiDB 文档为准"}
+{"id": "tool-17", "category": "calc_time", "question": "现在几点了？", "expected": ["get_current_time"], "note": ""}
+{"id": "tool-18", "category": "calc_time", "question": "123456 乘以 789 等于多少？", "expected": ["calculator"], "note": ""}
+{"id": "tool-19", "category": "combo", "question": "TiDB 8.5 和 MySQL 8.0 在窗口函数支持上有什么区别？", "expected": ["search_tidb_docs", "web_search"], "note": "理由（Claude 补，用户同意）：TiDB 部分查文档；MySQL 部分按工具说明走 web_search，两边都要有出处"}
+{"id": "tool-20", "category": "combo", "question": "离 2027 年元旦还有多少天？", "expected": ["get_current_time", "calculator"], "note": "理由（Claude 补，用户同意）：系统提示要求计算用工具、不要自己算；日期差容易算错"}
