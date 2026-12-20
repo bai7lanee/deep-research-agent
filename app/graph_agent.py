@@ -27,9 +27,11 @@ from app.agent_core import (
     FALLBACK_NOTE,
     SYSTEM_PROMPT,
     AgentRun,
+    LlmLog,
     ToolLog,
     assistant_to_dict,
     classify_status,
+    make_llm_log,
     run_tool,
     tool_schema,
 )
@@ -41,13 +43,15 @@ from app.tools import TOOLS
 
 
 class AgentState(TypedDict):
-    """托盘上的三格。
+    """托盘上的六格。
 
       messages   整本对话记录（list[dict]），新消息【追加】到后面
       tool_logs  工具日志（dict[str, ToolLog]，key 是纸条编号），新日志【合并】进来
       steps      已经问过几次 LLM（int），新值直接【覆盖】
       summary    （D6-4）前情提要：messages[1:summarized] 压出来的摘要（str），【覆盖】
       summarized （D6-4）书签：messages[summarized:] 是窗口，原文交给 LLM（int），【覆盖】
+      llm_logs   （D8）每问一次 LLM 一张记账单（list[LlmLog]），【追加】。和 messages 一样跨轮累积，
+                 所以一轮的账要用 this_turn 按"开跑前有几张"切出来
 
     写法：  格子名: Annotated[类型, 放法]     （覆盖的格子不用 Annotated，直接写类型）
     放法：  operator.add（列表相加）、operator.or_（字典合并）
@@ -58,6 +62,7 @@ class AgentState(TypedDict):
     steps: int
     summary: str
     summarized: int
+    llm_logs: Annotated[list[LlmLog], operator.add]
 
 
 # ═══════════════════════ 第 1.5 部分：滑动窗口（D6-3） ═══════════════════════
@@ -245,7 +250,11 @@ def _as_text(m: dict) -> str:
 
 
 async def summarize(
-    client: AsyncOpenAI, model: str, old_summary: str, messages: list[dict]
+    client: AsyncOpenAI,
+    model: str,
+    old_summary: str,
+    messages: list[dict],
+    logs: list[LlmLog] | None = None,
 ) -> str:
     """滚动摘要：新摘要 = LLM(旧摘要 + 这一段消息)。单独问一次 LLM，不带工具清单，不算进 steps。
 
@@ -253,6 +262,7 @@ async def summarize(
     LLM 万一返回空，就保留旧摘要（宁可旧一点，也不能把记忆弄丢）。
     """
     text = "\n".join(t for t in (_as_text(m) for m in messages) if t)
+    start = time.perf_counter()
     resp = await client.chat.completions.create(
         model=model,
         messages=[
@@ -263,6 +273,8 @@ async def summarize(
             },
         ],
     )
+    if logs is not None:  # D8：摘要也花钱，记一张账（logs 是调用方递进来的本子）
+        logs.append(make_llm_log("summary", resp, start))
     new = resp.choices[0].message.content
     return new.strip() if new else old_summary
 
@@ -322,16 +334,21 @@ def build_graph(
         else:
             memories = []
 
+        llm_logs: list[LlmLog] = []  # D8：这一步的记账单（可能有摘要 + 正式提问两张）
         cut = compress_cut(messages, summarized, window_size, summary_batch)
         if cut is not None:
-            summary = await summarize(client, model, summary, messages[summarized:cut])
+            summary = await summarize(
+                client, model, summary, messages[summarized:cut], logs=llm_logs
+            )
             summarized = cut
 
+        start = time.perf_counter()
         resp = await client.chat.completions.create(
             model=model,
             messages=context(messages, summary, summarized, memories),
             tools=tools,
         )
+        llm_logs.append(make_llm_log("llm", resp, start))
         msg = [assistant_to_dict(resp.choices[0].message)]
         steps = state["steps"] + 1
         if cut is not None:
@@ -340,8 +357,9 @@ def build_graph(
                 "steps": steps,
                 "summary": summary,
                 "summarized": summarized,
+                "llm_logs": llm_logs,
             }
-        return {"messages": msg, "steps": steps}
+        return {"messages": msg, "steps": steps, "llm_logs": llm_logs}
 
     async def tools_node(state: AgentState, config: RunnableConfig) -> dict:
         """执行最后一条消息里的所有纸条，每张纸条：计时、run_tool、做 ToolLog、做一条 tool 消息。
@@ -396,14 +414,16 @@ def build_graph(
 
         hint = [{"role": "user", "content": FALLBACK_HINT}]
 
+        start = time.perf_counter()
         resp = await client.chat.completions.create(
             model=model,
             messages=context(messages, summary, summarized, memories) + hint,
         )
+        log = make_llm_log("fallback", resp, start)  # D8
         # 在兜底回答的末尾加上 FALLBACK_NOTE
         final = resp.choices[0].message.content + FALLBACK_NOTE
         messages = [{"role": "assistant", "content": final}]
-        return {"messages": messages}
+        return {"messages": messages, "llm_logs": [log]}
 
     def route_after_llm(state: AgentState) -> str:
         """分拣员 ①。llm 工位刚干完：最后一条消息有纸条 → 返回 "tools"；没有 → 返回 END。
@@ -458,6 +478,7 @@ def initial_state(question: str) -> AgentState:
         "steps": 0,
         "summary": "",  # D6-4：还没有摘要
         "summarized": 1,  # D6-4：书签在 1，什么都没压，messages[1:] 全在窗口里
+        "llm_logs": [],  # D8：还没问过 LLM
     }
 
 
@@ -477,6 +498,7 @@ async def run_graph_detailed(
         answer=final["messages"][-1]["content"],
         messages=final["messages"],
         tool_logs=final["tool_logs"],
+        llm_logs=final.get("llm_logs", []),
     )
 
 

@@ -143,6 +143,38 @@ class ToolLog:
 
 
 @dataclass
+class LlmLog:
+    """D8：问一次 LLM 的记账单（脚手架，Claude 写）。评测用它算 token、成本和 LLM 耗时。
+
+    node 是谁问的："llm"（ReAct 的一步）、"summary"（D6-4 摘要员）、"fallback"（兜底）。
+    token 数来自返回值里的 resp.usage；假 LLM 没有 usage，就都记 0。
+    cache_hit_tokens：输入里命中 DeepSeek 上下文缓存的部分（和前一次请求开头相同的那一段），单价更便宜。
+    """
+
+    node: str
+    prompt_tokens: int  # 输入 token（整本 messages + 工具清单）
+    completion_tokens: int  # 输出 token（含思考过程）
+    cache_hit_tokens: int  # 输入里命中缓存的部分，已经包含在 prompt_tokens 里
+    duration_ms: int  # 这一次请求的耗时（毫秒）
+
+
+def make_llm_log(node: str, resp: Any, start: float) -> LlmLog:
+    """从 LLM 的返回值里抄出 token 数，配上耗时，做成一张 LlmLog。start 是 time.perf_counter() 的读数。"""
+    usage = getattr(resp, "usage", None)
+
+    def count(name: str) -> int:
+        return int(getattr(usage, name, 0) or 0)
+
+    return LlmLog(
+        node=node,
+        prompt_tokens=count("prompt_tokens"),
+        completion_tokens=count("completion_tokens"),
+        cache_hit_tokens=count("prompt_cache_hit_tokens"),  # DeepSeek 专有字段，别家没有就是 0
+        duration_ms=int((time.perf_counter() - start) * 1000),
+    )
+
+
+@dataclass
 class AgentRun:
     """run_agent_detailed 的返回值。"""
 
@@ -151,6 +183,9 @@ class AgentRun:
     tool_logs: dict[str, ToolLog] = field(
         default_factory=dict
     )  # key = llm_call_id，方便 save_run 按纸条编号查
+    llm_logs: list[LlmLog] = field(
+        default_factory=list
+    )  # D8：按时间顺序，每问一次 LLM 一张。手写版不记，留空
 
 
 def classify_status(result: str) -> str:

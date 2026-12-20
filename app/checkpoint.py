@@ -39,7 +39,10 @@ def psycopg_url(database_url: str) -> str:
 
 # 存档要把托盘"压扁"成二进制存进去，读档时再"还原"。托盘上的 ToolLog 是我们自己定义的类，
 # 出于安全考虑，LangGraph 只肯还原它认识的类型，所以要把 ToolLog 登记进白名单，否则读档时会警告（以后会直接拒绝）。
-SERDE = JsonPlusSerializer(allowed_msgpack_modules=[("app.agent_core", "ToolLog")])
+# D8：托盘上又多了 LlmLog（每问一次 LLM 的记账单），一样要登记
+SERDE = JsonPlusSerializer(
+    allowed_msgpack_modules=[("app.agent_core", "ToolLog"), ("app.agent_core", "LlmLog")]
+)
 
 
 @asynccontextmanager
@@ -127,7 +130,11 @@ def this_turn(before: dict, final: dict) -> AgentRun:
         tool_logs[call_id] = final["tool_logs"][call_id]
 
     answer = new_messages[-1]["content"]
-    return AgentRun(answer=answer, messages=new_messages, tool_logs=tool_logs)
+    # D8（Claude 加）：llm_logs 和 messages 一样是"只追加"的格子，按开跑前有几张切出这一轮的
+    llm_logs = final.get("llm_logs", [])[len(before.get("llm_logs", [])):]
+    return AgentRun(
+        answer=answer, messages=new_messages, tool_logs=tool_logs, llm_logs=llm_logs
+    )
 
 
 # ═══════════════════════ 脚手架：跑一轮 ═══════════════════════
