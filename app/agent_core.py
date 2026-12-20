@@ -117,10 +117,10 @@ async def run_tool(name: str, arguments: str) -> str:
             return await tool.func(args)
         return await asyncio.to_thread(tool.func, args)
     except ToolInputError as e:
-        return f"错误：工具的输入不行：{e}\n{HINT_FIX_ARGS}"
+        return f"错误：输入有问题：{e}\n{HINT_FIX_ARGS}"
     except Exception as e:
         if is_retryable(e):
-            return f"错误：已经重试过的临时故障：{e}\n{HINT_UNAVAILABLE}"
+            return f"错误：工具暂时不可用：{e}\n{HINT_UNAVAILABLE}"
         return f"错误：工具执行时出错：{e}\n{HINT_DONT_RETRY}"
 
 

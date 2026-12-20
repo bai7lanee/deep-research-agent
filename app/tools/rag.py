@@ -1,8 +1,8 @@
 """RAG 工具：查 TiDB 文档知识库。
 
 知识库本身在另一个项目 tidb-doc-assistant 里，以 HTTP 服务的形式运行（"外卖窗口"）：
-    conda activate tidb-rag
-    uvicorn tidb_rag.server:app --port 8001
+    （在 tidb-doc-assistant 项目根目录执行）
+    uv run uvicorn tidb_rag.server:app --port 8001
 这里的工具只负责"打电话点单"：POST /search，拿回原文片段和出处，整理成文字交给 LLM。
 
 容错（第 5 步）：超时写在 make_client 里，重试由 fetch_chunks 上的 @http_retry 负责，
