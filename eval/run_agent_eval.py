@@ -25,7 +25,7 @@ from pathlib import Path
 
 from openai import AsyncOpenAI
 
-from app.agent_core import SYSTEM_PROMPT, LlmLog
+from app.agent_core import SYSTEM_PROMPT, SYSTEM_PROMPT_VERSION, LlmLog
 from app.config import get_settings
 from app.graph_agent import run_graph_detailed
 from eval.metrics import cost, percentile, rate, tool_marks
@@ -257,6 +257,7 @@ def main() -> None:
     config = {
         "model": s.deepseek_model,
         "max_steps": s.max_agent_steps,
+        "prompt_version": SYSTEM_PROMPT_VERSION,  # D9：D8 的两遍基线没有这个字段，它们是 p0
         "system_prompt": SYSTEM_PROMPT,
         "judge_version": "v2（能答的题）+ v3（不可回答题）",
         "tool_set": TOOL_SET_VERSION,
