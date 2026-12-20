@@ -48,7 +48,7 @@ def _eval(node: ast.AST) -> float:
         try:
             result = _OPS[type(node.op)](left, right)
             return result
-        except ZeroDivisionError as e:
+        except ZeroDivisionError:
             raise ToolInputError("除数不能出现 0")
 
     if isinstance(node, ast.UnaryOp) and type(node.op) in _OPS:
