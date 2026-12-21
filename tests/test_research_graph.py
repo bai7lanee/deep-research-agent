@@ -5,6 +5,9 @@
 第 1 步：托盘的放法、parse_plan、主编工位（全部用假 LLM，不花钱）
 第 2 步：Send 派单、记者（单 Agent 子图）、改编号、并行、出错不连累别人
 第 3 步：render_report、join 汇总
+D10-1：资料卡模板、extract_sources（从工具日志抽出处）
+
+    uv run pytest tests/test_research_graph.py -x -k sources     # 只跑 D10-1 的
 """
 
 import asyncio
@@ -23,6 +26,8 @@ from app.research_graph import (
     parse_plan,
     render_report,
     researcher_question,
+    RESEARCHER_TEMPLATE,
+    extract_sources,
 )
 from tests.test_agent_core import FakeClient, note, reply
 
@@ -368,3 +373,95 @@ def test_report_includes_failed_researcher():
 
     final, _ = run_research(script)
     assert "（检索失败：RuntimeError）" in final["report"]
+
+
+# ─────────────── D10-1 · 第 1 关：资料卡模板（Claude 写的，测试防手滑） ───────────────
+
+
+def test_template_asks_for_source_cards():
+    text = researcher_question({"index": 1, "question": "原问题甲", "sub_question": "子问题乙"})
+    assert "原问题甲" in text and "子问题乙" in text
+    assert "（出处：" in RESEARCHER_TEMPLATE, "资料卡要求每条要点注明出处"
+    assert "不要写 [1]" in RESEARCHER_TEMPLATE, "出处要写路径 / 网址，不写局部编号"
+
+
+# ─────────────── D10-1 · 第 2 关：extract_sources ───────────────
+
+from app.agent_core import ToolLog  # noqa: E402
+
+
+def doc_result(*paths: str) -> str:
+    """模仿 search_tidb_docs 的返回：[i] 来源：路径 + 正文。"""
+    return "\n\n".join(f"[{i}] 来源：{p}\n{p} 的正文片段……" for i, p in enumerate(paths, 1))
+
+
+def web_result(*urls: str) -> str:
+    """模仿 web_search 的返回：[i] 标题 / 网址：url / 摘要。"""
+    return "\n\n".join(f"[{i}] 标题 {i}\n网址：{u}\n摘要……" for i, u in enumerate(urls, 1))
+
+
+def tlog(result: str, name: str = "search_tidb_docs", status: str = "ok") -> ToolLog:
+    return ToolLog("call_x", name, "{}", result, status, 10)
+
+
+def test_sources_example_from_lesson():
+    """讲解里的例子：B.md 两次都被查到，只留一次、排第 2；网址也要抽。"""
+    logs = {
+        "r1:call_1": tlog(doc_result("A.md", "B.md")),
+        "r1:call_2": tlog(doc_result("B.md", "C.md")),
+        "r2:call_1": tlog(web_result("https://x"), "web_search"),
+    }
+    assert extract_sources(logs) == ["A.md", "B.md", "C.md", "https://x"]
+
+
+def test_sources_dedup_across_researchers():
+    """D10-1 验收：同一个文档被两个记者都查到，只出现一次。"""
+    logs = {
+        "r1:call_1": tlog(doc_result("pessimistic-transaction.md")),
+        "r2:call_1": tlog(doc_result("mysql-compatibility.md", "pessimistic-transaction.md")),
+    }
+    assert extract_sources(logs) == ["pessimistic-transaction.md", "mysql-compatibility.md"]
+
+
+def test_sources_only_value_without_prefix():
+    got = extract_sources({"r1:a": tlog(doc_result("br/backup-and-restore-overview.md"))})
+    assert got == ["br/backup-and-restore-overview.md"], "只要冒号后面那段，不要带“[1] 来源：”"
+
+
+def test_sources_strip_spaces():
+    got = extract_sources({"r1:a": tlog("[1] 来源：  A.md  \n正文\n\n[2] 标题\n网址： https://y \n摘要")})
+    assert got == ["A.md", "https://y"], "首尾空白要去掉"
+
+
+def test_sources_keep_order_inside_one_result():
+    got = extract_sources({"r1:a": tlog(doc_result("Z.md", "A.md", "M.md"))})
+    assert got == ["Z.md", "A.md", "M.md"], "按出现顺序，不要排序"
+
+
+def test_sources_only_at_line_start():
+    """正文里夹着的“来源：”“网址：”不是出处。"""
+    result = "[1] 来源：A.md\n本节内容来源：社区博客。官方网址：https://fake 仅供参考\n\n[2] 来源：B.md\n正文"
+    assert extract_sources({"r1:a": tlog(result)}) == ["A.md", "B.md"], "只认【行首】的出处（re.MULTILINE + ^）"
+
+
+def test_sources_degraded_search_uses_urls():
+    """文档检索降级成官网搜索：结果是网页格式，按“网址：”抽。"""
+    result = "（降级）知识库暂时不可用 ConnectError，以下内容来自 TiDB 官网网页搜索:\n\n" + web_result("https://docs.pingcap.com/zh/a")
+    assert extract_sources({"r1:a": tlog(result, status="degraded")}) == ["https://docs.pingcap.com/zh/a"]
+
+
+def test_sources_no_hits_and_errors():
+    logs = {
+        "r1:a": tlog("没有检索到与「X」相关的内容。可以换个关键词再查一次……"),
+        "r1:b": tlog("工具出错：ReadTimeout", status="error"),
+        "r1:c": tlog("12", name="calculator"),
+    }
+    assert extract_sources(logs) == []
+
+
+def test_sources_drop_blank():
+    assert extract_sources({"r1:a": tlog("[1] 标题\n网址：   \n摘要")}) == [], "去完空白是空字符串的扔掉"
+
+
+def test_sources_empty():
+    assert extract_sources({}) == []

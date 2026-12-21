@@ -12,7 +12,8 @@
 分步做（一次一步）：
     第 1 步 ✅：ResearchState、parse_plan（你写）；planner 工位、连线（Claude 写）
     第 2 步 ✅：dispatch（Send 派单）+ researcher（复用单 Agent 图）+ 连线（你写）；派工单、记者的问题模板（Claude 写）
-    第 3 步（现在）：render_report + 连线（你写）；join 工位、试跑脚本（Claude 写）
+    第 3 步 ✅：render_report + 连线（你写）；join 工位、试跑脚本（Claude 写）
+    D10-1 ✅：extract_sources（你写）；记者改交资料卡 RESEARCHER_TEMPLATE（Claude 写）
 
 测试：    uv run pytest tests/test_research_graph.py -x
 真实试跑：uv run python -m app.research_graph                # 默认题：TiDB 和 MySQL 三方面的区别
@@ -22,6 +23,7 @@
 
 import json
 import operator  # noqa: F401  写 ResearchState 的"放法"时要用
+import re
 import time
 from typing import Annotated, TypedDict  # noqa: F401  同上
 
@@ -161,11 +163,18 @@ class Finding(TypedDict):
     ok: bool
 
 
-# 记者收到的问题（Claude 写）：带上原问题当背景，但只回答自己那一个子问题
+# 记者收到的问题（Claude 写）。D10-1：交"资料卡"（要点 + 出处），不交成文文章；
+# 出处写文档路径 / 网址（全局唯一的"书名"），不写 [n]（每次工具调用都从 [1] 编起，同一个 [n] 有好几个意思）
 RESEARCHER_TEMPLATE = (
     "背景：用户的原问题是「{question}」，已经拆成几个子问题，分给几位研究员分头查。\n"
-    "你负责其中一个子问题，只回答这一个，其他部分不用管：\n"
-    "{sub_question}"
+    "你负责其中一个子问题，只查这一个，其他部分不用管：\n"
+    "{sub_question}\n\n"
+    "查完后只交一份资料卡，由编辑统一写成报告，你不用写成文章：\n"
+    "1. 每条要点单独一行，以“- ”开头；一条只说一件事，写清具体事实（版本号、参数名、默认值、限制条件、命令写法）。\n"
+    "2. 每条末尾用“（出处：…）”注明出处：照抄工具结果里“来源：”后面的文档路径，或“网址：”后面的网址；"
+    "一条有几个出处就用“；”隔开。不要写 [1]、[2] 这样的编号。\n"
+    "3. 文档里查不到的内容，单独写一条“官方文档中没有找到……”；来自网络的要点，出处写网址。\n"
+    "4. 不写标题、开场白和总结。"
 )
 
 
@@ -174,6 +183,49 @@ def researcher_question(card: ResearcherCard) -> str:
     return RESEARCHER_TEMPLATE.format(
         question=card["question"], sub_question=card["sub_question"]
     )
+
+
+# ═══════════════════════ 第 2.55 部分：抽出处（D10-1） ═══════════════════════
+
+
+# 出处行：行首的 "[数字] 来源：路径"（文档检索）或 "网址：url"（网页搜索），只取冒号后面那段。
+# 编译一次反复用；re.MULTILINE 让 ^ $ 按每一行算
+SOURCE_LINE = re.compile(r"^(?:\[\d+\] 来源：|网址：)(.+)$", re.MULTILINE)
+
+
+def extract_sources(tool_logs: dict[str, ToolLog]) -> list[str]:
+    """（D10-1 ✅ 你写的）从所有记者的工具日志里抽出"真的查到过的出处"，D10-2 拿它统一编号。
+
+    工具结果（ToolLog.result）里出处长这样，各占一行：
+      文档检索  "[3] 来源：pessimistic-transaction.md"        → 取 "pessimistic-transaction.md"
+      网页搜索  "网址：https://dev.mysql.com/doc/..."          → 取 "https://dev.mysql.com/doc/..."
+      （文档检索降级成官网搜索时，结果是网页格式，照样按"网址："抽）
+
+    规矩：
+      ① 按 tool_logs 的顺序，一条一条看 result；一条 result 里按从上到下的顺序
+      ② 只认【行首】的 "[数字] 来源：" 和 "网址："（片段正文里夹着的"来源："不算），只取冒号后面那段，去掉首尾空白
+      ③ 去重，保持第一次出现的顺序（同一个文档被两个记者都查到，只留一次）
+      ④ 不看 status：报错、"没有检索到……"这类结果里本来就没有出处行，自然抽不出东西
+      ⑤ 没有任何出处 → 返回 []；去完空白是空的（如 "网址：   "）扔掉
+
+    例子（D10-1 讲解里那个）：
+      记者 1 第 1 次：[1] 来源：A.md / [2] 来源：B.md
+      记者 1 第 2 次：[1] 来源：B.md / [2] 来源：C.md
+      记者 2：        [1] MySQL 手册 / 网址：https://x
+      → ["A.md", "B.md", "C.md", "https://x"]
+
+    提示：
+      - 一个正则同时认两种开头（现在提成了上面的常量 SOURCE_LINE）。(?:...) 是"只分组、不捕获"，(.+) 才是要的那段
+      - 想让 ^ 和 $ 按【每一行】算（而不是整段文字的开头结尾），要给 re.findall 加哪个标志？
+      - 去重保持顺序：和 parse_plan 一样，用一个列表收结果，加之前看看在不在里面
+    """
+    sources: list[str] = []
+    for log in tool_logs.values():
+        for raw in SOURCE_LINE.findall(log.result):
+            source = raw.strip()
+            if source and source not in sources:
+                sources.append(source)
+    return sources
 
 
 # ═══════════════════════ 第 2.6 部分：拼报告（第 3 步） ═══════════════════════
