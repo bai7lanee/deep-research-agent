@@ -3,6 +3,7 @@
     uv run pytest tests/test_research_graph.py -x
 
 第 1 步：托盘的放法、parse_plan、主编工位（全部用假 LLM，不花钱）
+第 2 步：Send 派单、记者（单 Agent 子图）、改编号、并行、出错不连累别人
 """
 
 import asyncio
@@ -18,8 +19,9 @@ from app.research_graph import (
     build_research_graph,
     initial_research_state,
     parse_plan,
+    researcher_question,
 )
-from tests.test_agent_core import FakeClient, reply
+from tests.test_agent_core import FakeClient, note, reply
 
 Q = "原问题"
 
@@ -102,8 +104,14 @@ def test_parse_plan_does_not_change_text_inside():
 # ─────────────── 第 1 步 · 第 3 关：主编工位（这关 Claude 写好了，前两关过了它就过） ───────────────
 
 
+def is_planner_call(kw) -> bool:
+    """主编那次请求开了 JSON 模式，记者的请求没开，靠这个区分。"""
+    return "response_format" in kw
+
+
 def run_planner(content):
-    fake = FakeClient(lambda n, kw: reply(content=content))
+    # 第 2 步接上记者以后，记者也会问 LLM：记者一律直接回答"答"，这几关只看主编
+    fake = FakeClient(lambda n, kw: reply(content=content if is_planner_call(kw) else "答"))
     app = build_research_graph(fake, "fake")
     final = asyncio.run(app.ainvoke(initial_research_state(Q)))
     return final, fake
@@ -112,15 +120,16 @@ def run_planner(content):
 def test_planner_splits_question():
     final, fake = run_planner('{"sub_questions": ["子问题 1", "子问题 2"]}')
     assert final["sub_questions"] == ["子问题 1", "子问题 2"]
-    assert len(fake.calls) == 1, "主编只问一次 LLM"
-    call = fake.calls[0]
+    planner_calls = [c for c in fake.calls if is_planner_call(c)]
+    assert len(planner_calls) == 1, "主编只问一次 LLM"
+    call = planner_calls[0]
     assert not call.get("tools"), "主编只拆问题，不带工具清单"
     assert call["response_format"] == {"type": "json_object"}
     assert call["messages"] == [
         {"role": "system", "content": PLANNER_PROMPT},
         {"role": "user", "content": Q},
     ]
-    assert [log.node for log in final["llm_logs"]] == ["planner"]
+    assert [log.node for log in final["llm_logs"]].count("planner") == 1
 
 
 def test_planner_bad_output_degrades():
@@ -131,3 +140,169 @@ def test_planner_bad_output_degrades():
 def test_planner_prompt_mentions_json_and_limit():
     assert "json" in PLANNER_PROMPT.lower(), "DeepSeek 的 JSON 模式要求提示词里有 json 字样"
     assert str(MAX_SUB_QUESTIONS) in PLANNER_PROMPT
+
+
+# ═══════════════════════ 第 2 步：派单 + 记者 ═══════════════════════
+#
+# 假 LLM 的剧本：主编拆成 甲、乙、丙 三个子问题；每个记者先算一道题（纸条编号【都叫 call_1】，故意撞车），再回答。
+# 记者是并行的，几个记者的请求会交错到达，所以剧本不能按"第几次调用"来写，要看请求内容认出是哪个记者。
+
+SUBS = {"子问题甲": "1+1", "子问题乙": "2+2", "子问题丙": "3+3"}
+PLAN = '{"sub_questions": ["子问题甲", "子问题乙", "子问题丙"]}'
+
+
+def which_sub(kw) -> str:
+    """从记者的请求里认出是哪个子问题（第 1 条 user 消息里带着子问题原文）。"""
+    text = kw["messages"][1]["content"]
+    return next(s for s in SUBS if s in text)
+
+
+def research_script(n, kw):
+    if is_planner_call(kw):
+        return reply(content=PLAN)
+    sub = which_sub(kw)
+    if kw["messages"][-1]["role"] == "user":  # 记者第一次问：写一张纸条
+        return reply(tool_calls=[note("call_1", "calculator", f'{{"expression": "{SUBS[sub]}"}}')])
+    return reply(content=f"{sub}的答案")  # 拿到回执后：回答
+
+
+def run_research(script=research_script, client=None):
+    fake = client or FakeClient(script)
+    app = build_research_graph(fake, "fake")
+    final = asyncio.run(app.ainvoke(initial_research_state(Q)))
+    return final, fake
+
+
+def by_index(findings):
+    """按 index 排好再比，不依赖合并顺序。"""
+    return sorted(findings, key=lambda f: f["index"])
+
+
+# ─────────────── 第 2 步 · 第 1 关：图的形状 ───────────────
+
+
+def test_research_graph_nodes():
+    app = build_research_graph(FakeClient(research_script), "fake")
+    nodes = set(app.get_graph().nodes) - {"__start__", "__end__"}
+    assert nodes == {"planner", "researcher"}, f"第 2 步的工位应该是 planner、researcher，现在是 {nodes}"
+
+
+# ─────────────── 第 2 步 · 第 2 关：派单（dispatch） ───────────────
+
+
+def test_one_researcher_per_sub_question():
+    final, fake = run_research()
+    first_asks = [c for c in fake.calls if not is_planner_call(c) and c["messages"][-1]["role"] == "user"]
+    assert len(first_asks) == 3, f"3 个子问题应该派出 3 个记者，实际记者开口了 {len(first_asks)} 次"
+
+
+def test_card_content_reaches_researcher():
+    """记者收到的 user 消息 = researcher_question(派工单)：index 从 1 数，带原问题和自己的子问题。"""
+    final, fake = run_research()
+    got = sorted(c["messages"][1]["content"] for c in fake.calls
+                 if not is_planner_call(c) and c["messages"][-1]["role"] == "user")
+    expected = sorted(
+        researcher_question({"index": i, "question": Q, "sub_question": s})
+        for i, s in enumerate(SUBS, start=1)
+    )
+    assert got == expected, "派工单的内容不对：question 应该是原问题，sub_question 是各自的子问题"
+
+
+# ─────────────── 第 2 步 · 第 3 关：稿子（findings） ───────────────
+
+
+def test_findings_collected_from_all_researchers():
+    final, _ = run_research()
+    assert len(final["findings"]) == 3, (
+        f"应该收到 3 份稿子，实际 {len(final['findings'])} 份。"
+        "（0 份：改单里的键是不是拼错了？托盘里没有的键会被悄悄扔掉，不报错）"
+    )
+    assert by_index(final["findings"]) == [
+        {"index": 1, "sub_question": "子问题甲", "answer": "子问题甲的答案", "ok": True},
+        {"index": 2, "sub_question": "子问题乙", "answer": "子问题乙的答案", "ok": True},
+        {"index": 3, "sub_question": "子问题丙", "answer": "子问题丙的答案", "ok": True},
+    ]
+
+
+def test_researcher_internals_stay_in_subgraph():
+    """记者托盘里的 messages、steps 等格子不该出现在编辑部托盘里。"""
+    final, _ = run_research()
+    assert set(final) == {"question", "sub_questions", "findings", "report", "tool_logs", "llm_logs"}
+
+
+# ─────────────── 第 2 步 · 第 4 关：日志（改编号、记账） ───────────────
+
+
+def test_tool_logs_renamed_no_collision():
+    final, _ = run_research()
+    logs = final["tool_logs"]
+    assert set(logs) == {"r1:call_1", "r2:call_1", "r3:call_1"}, (
+        f"3 个记者的纸条都叫 call_1，key 要改成 r{{index}}:call_1 才不会互相覆盖，现在是 {set(logs)}"
+    )
+    assert logs["r2:call_1"].result == "4", "r2 是子问题乙（2+2），对应关系错了"
+    assert all(log.llm_call_id == "call_1" for log in logs.values()), "只改字典的 key，ToolLog 本身不动"
+
+
+def test_llm_logs_include_all_researchers():
+    final, _ = run_research()
+    nodes = [log.node for log in final["llm_logs"]]
+    assert nodes.count("planner") == 1
+    assert nodes.count("llm") == 6, f"3 个记者各问 2 次 LLM，应该有 6 张 llm 账单，实际 {nodes.count('llm')} 张"
+
+
+# ─────────────── 第 2 步 · 第 5 关：真的是并行 ───────────────
+
+
+class SlowFake(FakeClient):
+    """每次请求要等 0.05 秒（模拟网络），同时记下"最多有几个请求同时在路上"。"""
+
+    def __init__(self, script):
+        super().__init__(script)
+        self.in_flight = 0
+        self.max_in_flight = 0
+
+    async def _create(self, **kwargs):
+        self.in_flight += 1
+        self.max_in_flight = max(self.max_in_flight, self.in_flight)
+        await asyncio.sleep(0.05)
+        self.in_flight -= 1
+        return await super()._create(**kwargs)
+
+
+def test_researchers_run_in_parallel():
+    slow = SlowFake(research_script)
+    run_research(client=slow)
+    assert slow.max_in_flight == 3, (
+        f"3 个记者应该同时向 LLM 发请求，最多同时在路上的只有 {slow.max_in_flight} 个。"
+        "（researcher_node 里是不是有地方没 await、或者用了同步调用？）"
+    )
+
+
+# ─────────────── 第 2 步 · 第 6 关：出错不连累别人；退化成一个记者 ───────────────
+
+
+def test_one_researcher_fails_others_survive():
+    def script(n, kw):
+        if not is_planner_call(kw) and which_sub(kw) == "子问题乙":
+            raise RuntimeError("模拟 LLM 接口挂了")
+        return research_script(n, kw)
+
+    final, _ = run_research(script)
+    found = by_index(final["findings"])
+    assert len(found) == 3, "一个记者出错，不能让整个超步失败、别人的稿子跟着丢"
+    assert [f["ok"] for f in found] == [True, False, True]
+    assert found[1]["sub_question"] == "子问题乙"
+    assert "RuntimeError" in found[1]["answer"]
+    assert set(final["tool_logs"]) == {"r1:call_1", "r3:call_1"}
+
+
+def test_bad_plan_degrades_to_one_researcher():
+    """主编拆不出来 → sub_questions = [原问题] → 只派一个记者，流程照样走完。"""
+
+    def script(n, kw):
+        if is_planner_call(kw):
+            return reply(content="我不想拆")
+        return reply(content="直接回答")
+
+    final, _ = run_research(script)
+    assert final["findings"] == [{"index": 1, "sub_question": Q, "answer": "直接回答", "ok": True}]

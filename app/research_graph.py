@@ -10,8 +10,8 @@
     join        占位：把各份 findings 拼起来；D10 换成 Writer（带引用的报告）
 
 分步做（一次一步）：
-    第 1 步（现在）：ResearchState、parse_plan（你写）；planner 工位、连线（Claude 写）
-    第 2 步：dispatch（Send 派单）+ researcher（复用单 Agent 图）
+    第 1 步 ✅：ResearchState、parse_plan（你写）；planner 工位、连线（Claude 写）
+    第 2 步（现在）：dispatch（Send 派单）+ researcher（复用单 Agent 图）+ 连线（你写）；派工单、记者的问题模板（Claude 写）
     第 3 步：join + 真实试跑，和单 Agent 比耗时、成本
 
 测试：uv run pytest tests/test_research_graph.py -x
@@ -23,9 +23,11 @@ import time
 from typing import Annotated, TypedDict  # noqa: F401  同上
 
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Send  # noqa: F401  第 2 步 dispatch 要用
 from openai import AsyncOpenAI
 
 from app.agent_core import LlmLog, ToolLog, make_llm_log  # noqa: F401  ResearchState 里要用 LlmLog、ToolLog
+from app.graph_agent import build_graph, initial_state, recursion_limit  # noqa: F401  第 2 步：记者 = 单 Agent 子图
 
 
 # ═══════════════════════ 第 1 部分：编辑部的托盘（State） ═══════════════════════
@@ -127,14 +129,61 @@ def parse_plan(text: str | None, question: str, max_n: int) -> list[str]:
     return result[:max_n]
 
 
+# ═══════════════════════ 第 2.5 部分：派工单和稿子（第 2 步，Claude 写） ═══════════════════════
+
+
+class ResearcherCard(TypedDict):
+    """派工单：Send 递给记者的那个小字典。记者只看得到这三项，看不到编辑部的托盘。
+
+    index         第几个子问题，从 1 开始（子问题 1、子问题 2……）。用来给 tool_logs 改编号，D10 统一引用编号也要用
+    question      原问题：让记者知道大背景，免得答偏
+    sub_question  记者要回答的子问题
+    """
+
+    index: int
+    question: str
+    sub_question: str
+
+
+class Finding(TypedDict):
+    """稿子：一个记者交回 findings 的一份。自带 index 和 sub_question，所以不依赖在列表里的位置。
+
+    ok      True = 子图正常跑完；False = 子图抛了异常（answer 里写失败原因）
+    answer  子图托盘里最后一条消息的 content（单 Agent 的最终回答，步数用完时是兜底回答）
+    """
+
+    index: int
+    sub_question: str
+    answer: str
+    ok: bool
+
+
+# 记者收到的问题（Claude 写）：带上原问题当背景，但只回答自己那一个子问题
+RESEARCHER_TEMPLATE = (
+    "背景：用户的原问题是「{question}」，已经拆成几个子问题，分给几位研究员分头查。\n"
+    "你负责其中一个子问题，只回答这一个，其他部分不用管：\n"
+    "{sub_question}"
+)
+
+
+def researcher_question(card: ResearcherCard) -> str:
+    """把派工单翻成记者（单 Agent）收到的那条 user 消息。"""
+    return RESEARCHER_TEMPLATE.format(
+        question=card["question"], sub_question=card["sub_question"]
+    )
+
+
 # ═══════════════════════ 第 3 部分：工位和连线 ═══════════════════════
 
 
 def build_research_graph(client: AsyncOpenAI, model: str, max_steps: int = 8):
     """造编辑部的图。和 graph_agent.build_graph 一样，工位写在里面，用闭包拿 client、model。
 
-    max_steps：第 2 步给每个记者（单 Agent 子图）用的保险丝。
+    max_steps：给每个记者（单 Agent 子图）用的保险丝，每个记者各算各的。
     """
+
+    # 记者用的单 Agent 图：造一次，所有记者共用（没有 checkpointer，图本身不存状态，并行调用互不干扰）
+    sub_app = build_graph(client, model, max_steps)
 
     async def planner_node(state: ResearchState) -> dict:
         """（Claude 写）问一次 LLM：不带工具清单，打开 JSON 模式。解析交给 parse_plan。"""
@@ -154,11 +203,90 @@ def build_research_graph(client: AsyncOpenAI, model: str, max_steps: int = 8):
         )
         return {"sub_questions": sub_questions, "llm_logs": [log]}
 
+    def dispatch(state: ResearchState) -> list[Send]:
+        """TODO（第 2 步，你来写）：分拣员。主编干完后，一个子问题发一张派工单。
+
+        返回一个 Send 列表，每张单：Send("researcher", 一张 ResearcherCard)
+          index 从 1 开始数；question 是原问题；sub_question 是这个子问题
+
+        提示：要同时拿到"第几个"和"是哪个"，用什么内置函数？它的第二个参数能让它从 1 数起
+        """
+        return [
+            Send(
+                "researcher",
+                ResearcherCard(
+                    index=i,
+                    question=state["question"],
+                    sub_question=sub_question,
+                ),
+            )
+            for i, sub_question in enumerate(state["sub_questions"], start=1)
+        ]
+
+    async def researcher_node(card: ResearcherCard) -> dict:
+        """TODO（第 2 步，你来写）：记者。收到的是派工单（不是编辑部托盘），跑一遍单 Agent 子图，翻译成改单交回。
+
+        三件事：
+          ① 跑子图：sub_app.ainvoke(单 Agent 的开单, {"recursion_limit": ...})
+             开单用 graph_agent 的 initial_state(问题)，问题用 researcher_question(card) 翻出来；
+             recursion_limit 用 graph_agent 的 recursion_limit(max_steps)（和 run_graph_detailed 一样）
+          ② 翻译成改单（只交这三格，子图托盘里其他格子都留下）：
+             findings   [一份 Finding]：answer 取子图托盘 messages 最后一条的 content，ok=True
+             tool_logs  子图的 tool_logs，但 key 要改成 f"r{index}:{原来的 key}"
+                        （检查题 2：几个记者的纸条编号可能撞车，or_ 合并会悄悄覆盖。ToolLog 本身不动）
+             llm_logs   子图的 llm_logs，原样交回
+          ③ 子图抛了任何异常（except Exception）：不能让它往外抛 —— 同一超步里一个记者炸了，整个超步都失败，
+             其他记者的稿子也全丢。改成交回一份 ok=False 的 Finding，answer 写 f"（检索失败：{异常类名}）"，
+             tool_logs、llm_logs 交空的（这个记者的账就丢了，D10 再考虑要不要补）
+
+        提示：
+          - 异常的类名：type(e).__name__
+          - 改 key：遍历字典的 .items()，造一个新字典（字典推导式一行就够，写 for 循环也行）
+          - ③ 的 try 只包住 ① 那一行（上一轮的建议：try 越小越好）
+        """
+        index, sub_question = card["index"], card["sub_question"]
+        try:
+            final = await sub_app.ainvoke(
+                initial_state(researcher_question(card)),
+                {"recursion_limit": recursion_limit(max_steps)},
+            )
+        except Exception as e:
+            return {
+                "findings": [
+                    Finding(
+                        index=index,
+                        sub_question=sub_question,
+                        answer=f"（检索失败：{type(e).__name__}）",
+                        ok=False,
+                    )
+                ],
+                "tool_logs": {},
+                "llm_logs": [],
+            }
+        return {
+            "findings": [
+                Finding(
+                    index=index,
+                    sub_question=sub_question,
+                    answer=final["messages"][-1]["content"],
+                    ok=True,
+                )
+            ],
+            "tool_logs": {
+                f"r{index}:{key}": value for key, value in final["tool_logs"].items()
+            },
+            "llm_logs": final["llm_logs"],
+        }
+
     graph = StateGraph(ResearchState)
     graph.add_node("planner", planner_node)
+    graph.add_node("researcher", researcher_node)
     graph.add_edge(START, "planner")
-    # 第 1 步：主编干完就结束。第 2 步把这条线换成 Send 派单 → researcher → join
-    graph.add_edge("planner", END)
+    # TODO（第 2 步，你来写）：连线，两条
+    #   planner 之后：条件边，分拣函数是 dispatch，可能的去向只有 "researcher"（Send 的去向也要列出来）
+    #   researcher 之后：先直接到 END（第 3 步再插一个 join）
+    graph.add_conditional_edges("planner", dispatch, ["researcher"])
+    graph.add_edge("researcher", END)
     return graph.compile()
 
 
