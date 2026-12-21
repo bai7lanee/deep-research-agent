@@ -11,10 +11,13 @@
 
 分步做（一次一步）：
     第 1 步 ✅：ResearchState、parse_plan（你写）；planner 工位、连线（Claude 写）
-    第 2 步（现在）：dispatch（Send 派单）+ researcher（复用单 Agent 图）+ 连线（你写）；派工单、记者的问题模板（Claude 写）
-    第 3 步：join + 真实试跑，和单 Agent 比耗时、成本
+    第 2 步 ✅：dispatch（Send 派单）+ researcher（复用单 Agent 图）+ 连线（你写）；派工单、记者的问题模板（Claude 写）
+    第 3 步（现在）：render_report + 连线（你写）；join 工位、试跑脚本（Claude 写）
 
-测试：uv run pytest tests/test_research_graph.py -x
+测试：    uv run pytest tests/test_research_graph.py -x
+真实试跑：uv run python -m app.research_graph                # 默认题：TiDB 和 MySQL 三方面的区别
+          uv run python -m app.research_graph --compare      # 同一道题再跑一遍单 Agent，对比耗时和成本
+          （和评测一样，先另开一个 PowerShell 启动 tidb-doc-assistant 的检索服务，端口 8001）
 """
 
 import json
@@ -173,6 +176,42 @@ def researcher_question(card: ResearcherCard) -> str:
     )
 
 
+# ═══════════════════════ 第 2.6 部分：拼报告（第 3 步） ═══════════════════════
+
+
+NO_FINDINGS = "（没有检索结果）"
+
+
+def render_report(findings: list[Finding]) -> str:
+    """TODO（第 3 步，你来写）：把各份稿子拼成一份报告。D10 的 Writer 会换成 LLM 写的带引用报告，这里先占位。
+
+    规矩：
+      ① 按 index 从小到大排（不依赖收件箱里的顺序）
+      ② 每份稿子一段：  "## 子问题 {index}：{sub_question}\n\n{answer}"
+      ③ 段和段之间空一行，也就是用 "\n\n" 连起来
+      ④ ok=False 的稿子照样列出来（answer 里已经写了失败原因）：读者要知道哪部分没查到，不能悄悄丢掉
+      ⑤ findings 是空列表 → 返回 NO_FINDINGS
+      ⑥ 不要改传进来的列表（它是托盘里那一份）
+
+    例子：findings = [{index 2, "乙", "B 的答案"}, {index 1, "甲", "A 的答案"}] →
+      "## 子问题 1：甲\n\nA 的答案\n\n## 子问题 2：乙\n\nB 的答案"
+
+    提示：
+      - 排序有两种：列表.sort() 和 sorted(列表)。哪个会改原列表？（⑥）
+      - 按字典里的某个字段排：key=lambda f: ...（测试文件里的 by_index 就是这么写的）
+      - 先造出每一段的字符串列表，最后 "\n\n".join(...) 一次拼起来
+    """
+    if not findings:
+        return NO_FINDINGS
+    sorted_findings = sorted(findings, key=lambda f: f["index"])
+    data = []
+    for finding in sorted_findings:
+        data.append(
+            f"## 子问题 {finding['index']}：{finding['sub_question']}\n\n{finding['answer']}"
+        )
+    return "\n\n".join(data)
+
+
 # ═══════════════════════ 第 3 部分：工位和连线 ═══════════════════════
 
 
@@ -278,14 +317,19 @@ def build_research_graph(client: AsyncOpenAI, model: str, max_steps: int = 8):
             "llm_logs": final["llm_logs"],
         }
 
+    async def join_node(state: ResearchState) -> dict:
+        """（Claude 写）汇总：所有记者都交稿后（同一个超步全部结束）才运行，只运行一次。"""
+        return {"report": render_report(state["findings"])}
+
     graph = StateGraph(ResearchState)
     graph.add_node("planner", planner_node)
     graph.add_node("researcher", researcher_node)
+    graph.add_node("join", join_node)
     graph.add_edge(START, "planner")
-    # TODO（第 2 步，你来写）：连线，两条
-    #   planner 之后：条件边，分拣函数是 dispatch，可能的去向只有 "researcher"（Send 的去向也要列出来）
-    #   researcher 之后：先直接到 END（第 3 步再插一个 join）
-    graph.add_edge("researcher", END)
+    # 第 2 步的连线（你写的）。TODO（第 3 步，你来改）：researcher 之后不再直接到 END，
+    #   改成 researcher → join → END（对照文件开头的图）
+    graph.add_edge("researcher", "join")
+    graph.add_edge("join", END)
     graph.add_conditional_edges("planner", dispatch, ["researcher"])
     return graph.compile()
 
@@ -303,3 +347,104 @@ def initial_research_state(question: str) -> dict:
         "tool_logs": {},
         "llm_logs": [],
     }
+
+
+async def run_research_detailed(
+    question: str, client: AsyncOpenAI, model: str, max_steps: int = 8
+) -> dict:
+    """（Claude 写）跑一遍编辑部，返回编辑部托盘的最终样子。"""
+    app = build_research_graph(client, model, max_steps)
+    return await app.ainvoke(initial_research_state(question))
+
+
+# ═══════════════════════ 脚手架：真实试跑（Claude 写） ═══════════════════════
+
+
+DEFAULT_QUESTION = "TiDB 和 MySQL 在事务隔离级别、在线 DDL、分区表三方面有什么区别？"
+
+
+def _stats(name: str, wall_s: float, llm_logs: list, tool_logs: dict) -> dict:
+    """一次运行的账：墙钟耗时、LLM / 工具次数和累计耗时、成本（高峰价，和 D8 评测同一张价目表）。"""
+    from eval.metrics import cost
+    from eval.run_agent_eval import PRICE
+
+    llm_s = sum(log.duration_ms for log in llm_logs) / 1000
+    tool_s = sum(log.duration_ms for log in tool_logs.values()) / 1000
+    return {
+        "name": name,
+        "wall_s": wall_s,
+        "llm_calls": len(llm_logs),
+        "tool_calls": len(tool_logs),
+        "busy_s": llm_s
+        + tool_s,  # LLM + 工具的累计耗时；串行时约等于墙钟，并行时比墙钟大
+        "cost": sum(cost(log, PRICE) for log in llm_logs),
+    }
+
+
+def _print_stats(rows: list[dict]) -> None:
+    print(
+        f"\n{'':<8}{'墙钟 s':>8}{'累计 s':>8}{'并行度':>7}{'LLM 次':>7}{'工具次':>7}{'成本 $':>9}"
+    )
+    for r in rows:
+        ratio = r["busy_s"] / r["wall_s"] if r["wall_s"] else 0
+        print(
+            f"{r['name']:<8}{r['wall_s']:>8.1f}{r['busy_s']:>8.1f}{ratio:>7.2f}"
+            f"{r['llm_calls']:>7}{r['tool_calls']:>7}{r['cost']:>9.4f}"
+        )
+    print("并行度 = 累计 / 墙钟：约 1 是串行；记者越多、越同时在跑，越大于 1")
+
+
+async def _main() -> None:
+    import argparse
+
+    from app.config import get_settings
+    from app.graph_agent import run_graph_detailed
+
+    parser = argparse.ArgumentParser(description="D9 编辑部试跑")
+    parser.add_argument("question", nargs="*", help="要研究的问题，不写就用默认题")
+    parser.add_argument(
+        "--compare", action="store_true", help="同一道题再跑一遍单 Agent 做对比"
+    )
+    args = parser.parse_args()
+    question = " ".join(args.question) or DEFAULT_QUESTION
+
+    s = get_settings()
+    client = AsyncOpenAI(api_key=s.deepseek_api_key, base_url=s.deepseek_base_url)
+    print(f"问题：{question}")
+
+    start = time.perf_counter()
+    final = await run_research_detailed(
+        question, client, s.deepseek_model, s.max_agent_steps
+    )
+    wall = time.perf_counter() - start
+
+    print("\n── 主编拆出的子问题 ──")
+    for i, q in enumerate(final["sub_questions"], start=1):
+        print(f"  {i}. {q}")
+    print("\n── 各记者 ──")
+    for f in sorted(final["findings"], key=lambda f: f["index"]):
+        n_tools = sum(1 for k in final["tool_logs"] if k.startswith(f"r{f['index']}:"))
+        print(
+            f"  [{f['index']}] {'ok' if f['ok'] else '失败'}  工具 {n_tools} 次  回答 {len(f['answer'])} 字"
+        )
+    print("\n── 报告 ──")
+    print(final["report"])
+    rows = [_stats("多 Agent", wall, final["llm_logs"], final["tool_logs"])]
+
+    if args.compare:
+        print("\n── 单 Agent 跑同一道题 ──")
+        start = time.perf_counter()
+        run = await run_graph_detailed(
+            question, client, s.deepseek_model, s.max_agent_steps
+        )
+        wall = time.perf_counter() - start
+        print(run.answer)
+        rows.append(_stats("单 Agent", wall, run.llm_logs, run.tool_logs))
+
+    _print_stats(rows)
+
+
+if __name__ == "__main__":
+    import asyncio
+
+    asyncio.run(_main())

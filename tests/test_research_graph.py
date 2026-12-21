@@ -4,6 +4,7 @@
 
 第 1 步：托盘的放法、parse_plan、主编工位（全部用假 LLM，不花钱）
 第 2 步：Send 派单、记者（单 Agent 子图）、改编号、并行、出错不连累别人
+第 3 步：render_report、join 汇总
 """
 
 import asyncio
@@ -17,8 +18,10 @@ from app.research_graph import (
     PLANNER_PROMPT,
     ResearchState,
     build_research_graph,
+    NO_FINDINGS,
     initial_research_state,
     parse_plan,
+    render_report,
     researcher_question,
 )
 from tests.test_agent_core import FakeClient, note, reply
@@ -184,7 +187,7 @@ def by_index(findings):
 def test_research_graph_nodes():
     app = build_research_graph(FakeClient(research_script), "fake")
     nodes = set(app.get_graph().nodes) - {"__start__", "__end__"}
-    assert nodes == {"planner", "researcher"}, f"第 2 步的工位应该是 planner、researcher，现在是 {nodes}"
+    assert nodes == {"planner", "researcher", "join"}, f"工位应该是 planner、researcher、join，现在是 {nodes}"
 
 
 # ─────────────── 第 2 步 · 第 2 关：派单（dispatch） ───────────────
@@ -306,3 +309,62 @@ def test_bad_plan_degrades_to_one_researcher():
 
     final, _ = run_research(script)
     assert final["findings"] == [{"index": 1, "sub_question": Q, "answer": "直接回答", "ok": True}]
+
+
+# ═══════════════════════ 第 3 步：拼报告 + 汇总 ═══════════════════════
+
+
+def finding(index, sub, answer, ok=True):
+    return {"index": index, "sub_question": sub, "answer": answer, "ok": ok}
+
+
+# ─────────────── 第 3 步 · 第 1 关：render_report ───────────────
+
+
+def test_render_report_sorted_and_formatted():
+    findings = [finding(2, "乙", "B 的答案"), finding(3, "丙", "C 的答案"), finding(1, "甲", "A 的答案")]
+    assert render_report(findings) == (
+        "## 子问题 1：甲\n\nA 的答案\n\n"
+        "## 子问题 2：乙\n\nB 的答案\n\n"
+        "## 子问题 3：丙\n\nC 的答案"
+    )
+
+
+def test_render_report_keeps_failed():
+    report = render_report([finding(1, "甲", "A 的答案"), finding(2, "乙", "（检索失败：RuntimeError）", ok=False)])
+    assert "## 子问题 2：乙\n\n（检索失败：RuntimeError）" in report, "失败的稿子也要列出来，读者要知道哪部分没查到"
+
+
+def test_render_report_single():
+    assert render_report([finding(1, Q, "直接回答")]) == f"## 子问题 1：{Q}\n\n直接回答"
+
+
+def test_render_report_empty():
+    assert render_report([]) == NO_FINDINGS
+
+
+def test_render_report_does_not_change_input():
+    findings = [finding(2, "乙", "B"), finding(1, "甲", "A")]
+    render_report(findings)
+    assert [f["index"] for f in findings] == [2, 1], "传进来的列表被排了序：它是托盘里那一份，不能动（sort 还是 sorted？）"
+
+
+# ─────────────── 第 3 步 · 第 2 关：join 接进图里 ───────────────
+
+
+def test_report_written_after_all_researchers():
+    final, _ = run_research()
+    report = final["report"]
+    assert report, "report 是空的：researcher 之后连到 join 了吗？"
+    assert report == render_report(final["findings"]), "report 应该由 join 用全部 3 份稿子拼出来"
+    assert report.index("子问题甲") < report.index("子问题乙") < report.index("子问题丙")
+
+
+def test_report_includes_failed_researcher():
+    def script(n, kw):
+        if not is_planner_call(kw) and which_sub(kw) == "子问题乙":
+            raise RuntimeError("模拟 LLM 接口挂了")
+        return research_script(n, kw)
+
+    final, _ = run_research(script)
+    assert "（检索失败：RuntimeError）" in final["report"]
