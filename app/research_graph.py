@@ -285,8 +285,8 @@ def build_research_graph(client: AsyncOpenAI, model: str, max_steps: int = 8):
     # TODO（第 2 步，你来写）：连线，两条
     #   planner 之后：条件边，分拣函数是 dispatch，可能的去向只有 "researcher"（Send 的去向也要列出来）
     #   researcher 之后：先直接到 END（第 3 步再插一个 join）
-    graph.add_conditional_edges("planner", dispatch, ["researcher"])
     graph.add_edge("researcher", END)
+    graph.add_conditional_edges("planner", dispatch, ["researcher"])
     return graph.compile()
 
 
