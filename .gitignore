@@ -10,3 +10,26 @@ wheels/
 .venv
 .env
 eval/results/smoke.json
+
+# ---- 密钥和隐私：绝对不能上传 ----
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ---- 本机数据库、日志 ----
+*.db
+*.sqlite3
+*.log
+
+# ---- 工具缓存、编辑器和系统文件 ----
+.pytest_cache/
+.ruff_cache/
+.claude/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# ---- 个人学习笔记：只留在本机 ----
+notes/
