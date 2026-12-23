@@ -1,0 +1,756 @@
+{
+  "config": {
+    "model": "deepseek-flash",
+    "planner_prompt_version": "r3",
+    "price": {
+      "input_hit": 0.006,
+      "input_miss": 0.3,
+      "output": 1.2
+    },
+    "note": "cited_texts（检索到的原文）只留在本机，没有提交"
+  },
+  "results": [
+    {
+      "id": "wide-01",
+      "agent": "single",
+      "question": "应用要从 MySQL 迁移到 TiDB，在 SQL 功能和事务行为上要注意哪些兼容性差异？",
+      "n_points": 7,
+      "latency_ms": 41855,
+      "answer": "以下是基于 TiDB 官方文档整理的迁移注意事项，分为 SQL 功能和事务行为两部分；带编号的内容都可以在文末的来源清单里查到出处。\n\n---\n\n## 一、SQL 功能层面的兼容性差异\n\n### 1. 明确不支持的特性（这部分可能在迁移时直接导致报错）\n\nTiDB 官方列出了**不支持的功能特性**，其中包括 [1][6]：\n\n- 存储过程与函数、触发器、事件、自定义函数（UDF）\n- 全文语法与索引、空间类型（GIS/GEOMETRY）的字段/函数/索引\n- `XA` 语法（TiDB 内部的 2PC 不通过 SQL 接口暴露）\n- `CREATE TABLE ... AS SELECT`、`CHECK TABLE`、`CHECKSUM TABLE`、`REPAIR TABLE`、`OPTIMIZE TABLE`、`HANDLER`、`CREATE TABLESPACE`\n- 列级权限、X-Protocol、MySQL 追踪优化器、XML 函数\n- 除 `ascii`、`latin1`、`binary`、`utf8`、`utf8mb4`、`gbk`、`gb18030` 以外的字符集\n\n如果应用依赖这些特性，就需要改造 SQL 或业务逻辑，而不只是修改配置。\n\n### 2. 支持但行为有差异的地方\n\n- **视图不可更新**：TiDB 中的视图不支持 `UPDATE`、`INSERT`、`DELETE` 等写入操作 [2]。\n- **内建函数**：所有常用 MySQL 内建函数都受支持，但并非每个内建函数都受支持；可以执行 `SHOW BUILTINS` 查看当前版本支持哪些函数。正则函数（`REGEXP_INSTR`、`REGEXP_LIKE`、`REGEXP_REPLACE`、`REGEXP_SUBSTR`）另有专门的兼容性说明 [2]。`SQL_TSI_*` 常量不支持（不含 `SQL_TSI_YEAR`）[2]。\n- **`SELECT` 限制**：不支持 `SELECT ... INTO @变量`；`SELECT ... GROUP BY expr` 的返回顺序与 MySQL 5.7 不一致（MySQL 5.7 等价于 `GROUP BY expr ORDER BY expr`）[3]。\n- **SQL 模式**：不支持 `Oracle`、`PostgreSQL` 这类兼容模式（TiDB 会被解析但忽略）；`ONLY_FULL_GROUP_BY` 与 MySQL 5.7 存在细微语义差别；`NO_DIR_IN_CREATE`、`NO_ENGINE_SUBSTITUTION` 只为兼容性存在，对 TiDB 不生效 [4]。\n- **字符集与排序规则**：支持范围见文档，GBK、GB18030 也有单独的兼容性说明；TiDB 继承表的字符集作为国家字符集 [5]。\n- **DDL 限制**：不支持删除主键列或组合索引相关的列；`DROP TABLE` 的 `RESTRICT`、`CASCADE` 仅语法支持 [1]。\n- **外键与多值索引**：从 v6.6.0 起支持兼容 MySQL 语法的外键约束和多值索引，但都是**实验特性** [7]。\n- **前置版本差异**：v6.2.0 之前不支持单条 `ALTER TABLE` 增删改多个列/索引，这一点对 ORM 自动生成 SQL 的兼容性影响较大 [26]。\n\n### 3. AUTO_INCREMENT 是最容易出问题的地方\n\n- 出于性能考虑，TiDB 会批量分配自增值（默认每台 TiDB server 3 万个），因此自增值**唯一，但只在单个 TiDB server 内单调** [24]。\n- 若建表时未指定主键，TiDB 用 `_tidb_rowid` 标识行，该值与自增列**共用同一个分配器**，会导致自增列跳号（例如 1、3、5）；使用兼容 MySQL 的自增列模式（建表时 `AUTO_ID_CACHE 1`，v6.5.0 起正式 GA）可以消除共用分配器带来的跳号 [25][26]。\n- 即使如此，**也不保证自增值连续**（如 `INSERT ... ON DUPLICATE KEY UPDATE` 会消耗自增值），这个行为与 MySQL 不同，但属于合法行为 [24]。\n- 建议避免混用缺省值和自定义值插入自增列，以免出现 `Duplicated Error` [25]。\n- 生产环境使用 `AUTO_INCREMENT` 可能带来写热点，官方推荐用 `AUTO_RANDOM` 代替 [25]。\n- v6.6.0 及更早版本要求自增列必须是主键或索引前缀；从 v7.0.0 开始移除了该限制 [25]。\n\n---\n\n## 二、事务行为层面的兼容性差异\n\n### 1. 事务模式：默认悲观，与 MySQL 一致\n\n- 从 v3.0.8 开始，新建集群**默认使用悲观事务模式**（`tidb_txn_mode` 默认 `pessimistic`），悲观事务的行为与 MySQL 基本一致；但注意：从 v3.0.7 及更早版本**升级**上来的集群不会改变默认事务模式 [8][9]。\n- 如果应用不能正确处理 `COMMIT` 的各种错误，就应直接使用悲观事务，不要使用乐观事务 [8]。\n\n### 2. 隔离级别：名义上为 RR，实际是快照隔离\n\n- TiDB 默认隔离级别是 `REPEATABLE-READ`，但底层实际是**快照隔离（Snapshot Isolation）**，与 ANSI 可重复读、MySQL 可重复读都不是同一个东西 [10]。\n- **不支持 `READ-UNCOMMITTED` 和 `SERIALIZABLE`**，设置时会报错：`ERROR 8048 ... The isolation level 'SERIALIZABLE' is not supported` [11]。\n- 悲观事务下支持 `REPEATABLE-READ`（默认）和 `READ-COMMITTED` 两种 [12]。\n- **与 MySQL RR 的关键差别**：MySQL 的 RR 在更新时不校验当前版本是否可见，被其他事务更新过的行照样能更新；在 TiDB 的**乐观事务**下，这会直接导致事务回滚失败，而默认悲观事务下可以和 MySQL 一样更新成功 [13]。\n- **与 MySQL RC 的差别**：TiDB 没有实现 MySQL 半一致性读（semi-consistent read）这个特殊行为 [14]。\n\n### 3. 乐观事务：没有自动重试了\n\n- 乐观事务的自动重试默认禁用；**从 v8.0.0 起 `tidb_disable_txn_auto_retry` 已废弃，不再支持乐观事务自动重试**，发生冲突需要在应用层捕获错误并重试 [15][16]。\n- 如果确实使用乐观事务模式，`tidb_retry_limit`（乐观重试上限，默认 10）只在手动开启自动重试时生效；悲观事务的重试由 `max-retry-count`（默认 256，单语句）控制 [16][15]。\n\n### 4. 悲观事务（锁）与 MySQL InnoDB 的差异（迁移重点）\n\n1. **不支持 gap lock（间隙锁）**：`WHERE` 使用 range 条件时，TiDB 的 `SELECT ... FOR UPDATE` 和 DML 不会阻塞 range 内并发插入（MySQL 会阻塞）[17]。\n2. **`SELECT LOCK IN SHARE MODE` 默认不生效**：TiDB 默认只是解析该语法，效果等于没有加锁；开启 `tidb_enable_noop_functions` 也只是让它不报错。v8.3.0 起可用 `tidb_enable_shared_lock_promotion` 让其产生加锁行为，但实际加的是**排他锁**，与 `FOR UPDATE` 一致 [17]。\n3. **DDL 可能让悲观事务提交失败**：MySQL 中 DDL 会被进行中的事务阻塞，而 TiDB 中 DDL 会成功，事务提交时报 `Information schema is changed [try again later]`；事务期间并发执行 `TRUNCATE TABLE` 可能报 `table doesn't exist` [17]。\n4. `START TRANSACTION WITH CONSISTENT SNAPSHOT` 之后，MySQL 还能读到其他事务新建的表，TiDB 不能 [17]。\n5. **autocommit 事务优先走乐观提交**：发生写冲突重试后才用悲观提交，所以即便 `tidb_retry_limit = 0`，autocommit 事务仍可能报 `Write Conflict`；另外**自动提交的 `SELECT FOR UPDATE` 不会等待锁** [17]。\n6. 语句中 `EMBEDDED SELECT` 读到的行不加锁 [17]。\n7. **悲观事务有执行时长上限**，默认 1 小时（`[performance]` 下的 `max-txn-ttl`），GC 本身不会影响运行中的事务 [17]。\n\n### 5. SAVEPOINT / 嵌套事务\n\n- `SAVEPOINT` 从 **v6.2.0** 才开始支持；低于该版本不支持 `PROPAGATION_NESTED`，Spring 应用使用嵌套事务传播行为时需要改造 [19][20]。\n- 兼容性差异：MySQL 的 `ROLLBACK TO SAVEPOINT` 会释放保存点之后持有的锁，而 TiDB 悲观事务中**不立即释放锁**，要等事务提交或回滚才释放全部锁；另外不支持 `ROLLBACK WORK TO SAVEPOINT ...` 语法 [19]。\n- 如果关闭 `tidb_constraint_check_in_place_pessimistic`，悲观事务中**不能使用 SAVEPOINT**，并且可能返回 `LazyUniquenessCheckFailure`，或在 commit 时才报 `Duplicate entry` [19]。\n\n### 6. 事务大小与单行大小限制（MySQL 没有对应约束）\n\n| 限制项 | 默认值 | 可调整上限 | 说明 |\n|---|---|---|---|\n| 单行大小 | 6 MiB | 120 MiB（`txn-entry-size-limit`，v7.6.0 起可用 `tidb_txn_entry_size_limit` 动态调整） | 每个索引也算一个 KV entry；单请求超过 TiKV 的 `raftstore.raft-entry-max-size`（默认 8 MiB）会被拒绝，需要两边同时调整 [22] |\n| 单个事务总大小 | 100 MiB | 1 TiB（`performance.txn-total-size-limit`） | v6.5.0 起不推荐配置该项，建议改用 `tidb_mem_quota_query` / `tidb_server_memory_limit` 管理内存 [21][22] |\n| 单事务 KV 条数 | v4.0 起取消 30 万条限制 | — | [21] |\n\n官方建议：**每 100～500 行提交一个事务**；事务实际大小还受剩余内存限制（内存消耗可能放大到事务大小的 2～3 倍）[21][22]。v4.0.10 之前的版本单行只有 6 MiB，更早版本的事务上限更低，所以升级前要核对 [22]。\n\n### 7. DDL 与事务的关系\n\n- DDL 会自动提交、不能回滚；在事务中途执行 DDL 会先自动提交当前事务再执行 DDL [23]。\n\n---\n\n## 三、落地建议（迁移前自查清单）\n\n1. 用 `SHOW BUILTINS` 逐个核对应用使用的内建函数；对存储过程、触发器、事件、UDF、`XA`、全文索引做改造。\n2. 在 MySQL 下开启慢日志或 general log 抓一轮业务 SQL，重点检查：视图写入、`SELECT INTO @var`、`GROUP BY` 依赖隐式排序、依赖 `LOCK IN SHARE MODE` 或 gap lock 的并发逻辑，以及依赖 `SERIALIZABLE` 与 `READ-UNCOMMITTED` 的逻辑。\n3. 检查事务边界：是否有超过 100 MiB 的大事务或批量写入，需要拆批或调整 `tidb_mem_quota_query`；是否有长事务超过 1 小时。\n4. 检查 Java/ORM 配置：Spring `PROPAGATION_NESTED` 需要 v6.2.0+；确认驱动/ORM 使用 TiDB 方言（如 Hibernate 需 6.0.0.Beta2+）。\n5. 明确事务模式：如果应用无法正确处理 `COMMIT` 返回的冲突错误，务必使用悲观事务模式，不要使用乐观模式。\n6. 确认版本：官方建议在生产和测试环境先验证兼容性与耗时，并监控应用和 TiDB 日志中的告警 [27]；小数据量使用 Dumpling + Lightning，大数据量使用 Lightning + DM 增量同步 [27]。\n\n---\n\n### 来源清单\n\n1. [mysql-compatibility.md → 不支持的功能特性](/mysql-compatibility.md)\n2. [mysql-compatibility.md → 与 MySQL 有差异的特性详细说明（视图、内建函数、字符集等）](/mysql-compatibility.md)\n3. [mysql-compatibility.md → `SELECT` 的限制](/mysql-compatibility.md)\n4. [mysql-compatibility.md → SQL 模式](/mysql-compatibility.md)\n5. [mysql-compatibility.md → 字符集和排序规则](/character-set-and-collation.md)\n6. [已知的第三方工具兼容问题](/develop/dev-guide-third-party-tools-compatibility.md)\n7. [TiDB 6.6.0 Release Notes → 兼容性变更 › MySQL 兼容性](/releases/release-6.6.0.md)\n8. [TiDB 基础知识 → TiDB 事务机制](/develop/dev-guide-tidb-basics.md)\n9. [系统变量 → `tidb_txn_mode`](/system-variables.md)\n10. [事务概览 → 事务隔离级别](/develop/dev-guide-transaction-overview.md) / [TiDB 事务隔离级别](/transaction-isolation-levels.md)\n11. [`SET TRANSACTION` → MySQL 兼容性](/sql-statements/sql-statement-set-transaction.md)\n12. [TiDB 悲观事务模式 → 隔离级别](/pessimistic-transaction.md)\n13. [TiDB 事务隔离级别 → 与 MySQL 可重复读隔离级别的区别](/transaction-isolation-levels.md)\n14. [TiDB 事务隔离级别 → 与 MySQL Read Committed 隔离级别的区别](/transaction-isolation-levels.md)\n15. [TiDB 乐观事务模型 → 事务的重试](/optimistic-transaction.md)\n16. [系统变量 → `tidb_disable_txn_auto_retry`、`tidb_retry_limit`](/system-variables.md) / [TiDB 配置文件 → `max-retry-count`](/tidb-configuration-file.md)\n17. [TiDB 悲观事务模式 → 和 MySQL InnoDB 的差异](/pessimistic-transaction.md)\n18. [`SELECT` → 语法元素说明（`FOR UPDATE`、`LOCK IN SHARE MODE`）](/sql-statements/sql-statement-select.md)\n19. [`SAVEPOINT`](/sql-statements/sql-statement-savepoint.md) / [系统变量 `tidb_constraint_check_in_place_pessimistic`](/system-variables.md)\n20. [事务限制 → 对 savepoint 和嵌套事务的支持](/develop/dev-guide-transaction-restraints.md)\n21. [TiDB 事务概览 → 事务限制](/transaction-overview.md)\n22. [事务限制 → 大事务限制](/develop/dev-guide-transaction-restraints.md) / [TiDB 配置文件 → `txn-total-size-limit`、`txn-entry-size-limit`](/tidb-configuration-file.md)\n23. [TiDB 事务概览 → 显式事务和隐式事务](/transaction-overview.md)\n24. [AUTO_INCREMENT → 基本概念](/auto-increment.md)\n25. [mysql-compatibility.md → 自增 ID](/auto-increment.md)\n26. [TiDB 6.5.0 Release Notes → MySQL 兼容性](/releases/release-6.5.0.md) / [TiDB 6.2.0 Release Notes](/releases/release-6.2.0.md)\n27. [迁移常见问题（如何将 MySQL 上的应用迁移到 TiDB）](/faq/migration-tidb-faq.md) / [数据迁移概述](/migration-overview.md)\n\n如果你想针对某个具体点再深入，比如锁行为差异对现有业务并发逻辑的影响，或者大事务拆分方案，可以告诉我应用里实际用到的 SQL 场景，我再帮你对照文档逐条确认。",
+      "llm_logs": [
+        {
+          "node": "llm",
+          "prompt_tokens": 1561,
+          "completion_tokens": 126,
+          "cache_hit_tokens": 1408,
+          "duration_ms": 1108
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 4177,
+          "completion_tokens": 161,
+          "cache_hit_tokens": 1664,
+          "duration_ms": 1186
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 8875,
+          "completion_tokens": 202,
+          "cache_hit_tokens": 4224,
+          "duration_ms": 1300
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 12604,
+          "completion_tokens": 212,
+          "cache_hit_tokens": 8960,
+          "duration_ms": 2091
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 16638,
+          "completion_tokens": 271,
+          "cache_hit_tokens": 12800,
+          "duration_ms": 2024
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 20877,
+          "completion_tokens": 5837,
+          "cache_hit_tokens": 16896,
+          "duration_ms": 25622
+        }
+      ],
+      "n_tools": 10,
+      "hits": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ]
+    },
+    {
+      "id": "wide-01",
+      "agent": "research",
+      "question": "应用要从 MySQL 迁移到 TiDB，在 SQL 功能和事务行为上要注意哪些兼容性差异？",
+      "n_points": 7,
+      "latency_ms": 90861,
+      "answer": "迁移时最容易踩的坑集中在两处：一类是 TiDB 明确不支持、或只是“解析后忽略”的 SQL 语法与对象（存储过程、触发器、事件、全文/空间索引、部分分区与索引选项），另一类是事务语义的差异（TiDB 的“可重复读”实际是快照隔离、没有间隙锁、大事务有 KV 层大小上限、DDL 与事务的交互方式不同）。多数常用语法、悲观事务加锁、死锁检测与锁等待超时错误码是兼容的，但依赖上述特性的应用需要改写或调整配置。\n\n## SQL 功能：明确不支持或有行为差异的部分\n\n- TiDB 不支持存储过程与函数、触发器、事件和自定义函数 [1][2][18][20]；MySQL 8.0 原生支持存储例程、触发器和事件调度器（MySQL 一侧的具体支持范围以 MySQL 官方手册为准，该说明来自网络、非 TiDB 官方文档）[1][2][18][20]。\n- 不支持的语法与功能包括：全文语法与索引；空间类型（GIS/GEOMETRY）的函数、数据类型和索引；`XA` 语法；列级权限；`ascii`、`latin1`、`binary`、`utf8`、`utf8mb4`、`gbk`、`gb18030` 之外的字符集；`CHECK TABLE`、`CHECKSUM TABLE`、`REPAIR TABLE`、`OPTIMIZE TABLE`；`HANDLER`；`CREATE TABLESPACE`；`CREATE TABLE ... AS SELECT`；降序索引；`SKIP LOCKED`。另外，`LATERAL` 派生表语法可以解析但不能执行，`JOIN` 的 `ON` 子句中的子查询也不支持 [1]。\n- 默认字符集和排序规则不同：TiDB 默认 `utf8mb4` / `utf8mb4_bin`，MySQL 5.7 默认 `latin1` / `utf8mb4_general_ci`，MySQL 8.x 默认 `utf8mb4` / `utf8mb4_0900_ai_ci`。依赖隐式默认排序规则会带来语义差异：v7.4.0 之前连接排序规则为 `utf8mb4_0900_ai_ci` 时 TiDB 会回退到 `utf8mb4_bin`，v7.4.0 起才支持遵循客户端配置使用 `utf8mb4_0900_ai_ci` [1][8]。\n- 变量与模式差异：`lower_case_table_names` 在 TiDB 中只能设为 `2`（Linux 上 MySQL 默认 `0`，库名表名区分大小写）；`explicit_defaults_for_timestamp` 只能是 `ON`（MySQL 5.7 默认 `OFF`）；默认 SQL mode 与 MySQL 8.x 有差异，例如 TiDB 含 `NO_AUTO_CREATE_USER` [1]。\n- 自增列：TiDB 自增 ID 只保证唯一和整体单调递增，不保证连续；多 TiDB server 并发写入批量分配会出现缺号，甚至后插入的 ID 更小。建表时 `AUTO_ID_CACHE 1` 可启用兼容 MySQL 的自增模式（严格全局递增、间隙最小）；未指定主键时 `_tidb_rowid` 与自增列共用分配器，会出现步长为 2 的跳号 [1][4][7]。另外，TiDB 不支持给已有列添加 `AUTO_INCREMENT`，移除后也不能恢复（由 `tidb_allow_remove_auto_inc` 控制）；v7.0.0 之前自增列必须是主键或索引前缀 [1]。\n- 视图不可更新，不能对视图执行 `UPDATE`、`INSERT`、`DELETE` [1]。\n- DDL 细节：TiDB 会解析并忽略 `HASH`、`BTREE`、`RTREE` 索引类型以及索引列上的 `[ASC | DESC]`；`FULLTEXT` 可解析但不可用；不支持 `COMMENT ... WITH PARSER`。分区表只支持 `HASH`、`RANGE`、`LIST`、`KEY`，不支持 `SUBPARTITION` 及 `CHECK`、`OPTIMIZE`、`REPAIR`、`IMPORT`、`DISCARD`、`REBUILD PARTITION` 等操作，遇到其他分区类型只报 warning 并当作普通表处理，且不同分区类型只支持特定的分区变更 [1][10]。\n- 查询行为：不支持 `SELECT ... INTO @变量`；`SELECT ... GROUP BY expr` 的返回结果与 MySQL 5.7 不一致（MySQL 5.7 等价于 `GROUP BY expr ORDER BY expr`）；TiDB 的 `ONLY_FULL_GROUP_BY` 语义比 MySQL 5.7 宽松 [1][15]。\n- 内置函数：有部分函数未支持，可用 `SHOW BUILTINS` 查询；不支持的信息函数有 `CHARSET()`、`COERCIBILITY()`、`COLLATION()`、`ICU_VERSION()`、`ROLES_GRAPHML()`；正则函数的 `match_type` 与 MySQL 不同，TiDB 用 `s` 对应 MySQL 的 `n`，且不支持 `u` [1][26][27]。\n\n## 事务行为：重点差异\n\n**隔离级别与“可重复读”语义。** TiDB 不支持 `READ UNCOMMITTED` 和 `SERIALIZABLE`，设置会报 `ERROR 8048`，可用 `tidb_skip_isolation_level_check=1` 跳过检查；悲观事务下支持与 MySQL 兼容的 `REPEATABLE-READ` 和 `READ-COMMITTED` [30][31]。MySQL InnoDB 提供全部四种隔离级别（默认 REPEATABLE READ），因此依赖 `READ UNCOMMITTED` 或 `SERIALIZABLE` 的应用需改写（该 MySQL 侧说明来自网络、非官方文档）[78]。TiDB 的“可重复读”实际实现为快照隔离：乐观事务下，某行在事务启动后被别的事务更新过时，TiDB 的更新会因版本可见性校验而失败回滚，而 MySQL 可重复读能直接更新成功；默认的悲观事务在该场景下与 MySQL 一致，可更新成功 [29][32]。\n\n**悲观/乐观模式。** TiDB 默认悲观事务，加锁行为与 MySQL 基本一致；切到乐观事务后，写写冲突只在 `COMMIT` 阶段检测，应用必须自行捕获 `COMMIT` 错误并重试，且从 v8.0.0 起不再支持乐观事务的自动重试——不确定如何处理 `COMMIT` 错误时应保持悲观模式 [33][34][35]。\n\n**间隙锁。** TiDB 不支持 gap locking：悲观事务下带 range 条件的 `DELETE`、`UPDATE`、`SELECT FOR UPDATE` 不会阻塞 range 内其他事务的并发 `INSERT`；MySQL 在默认 REPEATABLE READ 下用 next-key lock 和 gap lock 阻塞这类插入，这是防幻读与锁冲突行为上最明显的差异 [32][76]（MySQL 侧说明来自网络、非官方文档）。\n\n**共享锁与当前读。** TiDB 默认不支持 `SELECT ... LOCK IN SHARE MODE` 的共享锁语义，启用 `tidb_enable_noop_functions` 后该语法解析为不加锁；从 v8.3.0 起可启用 `tidb_enable_shared_lock_promotion`，但此时实际加的是与 `SELECT FOR UPDATE` 相同的排他锁；悲观事务中 `SELECT FOR UPDATE` 等当前读属于不可重复读 [29][32][45]。\n\n**大事务限制。** TiDB 在 KV 层限制单个事务总大小默认 100 MiB（可调，最大 1 TiB），单个 KV entry 默认 6 MiB（可调，最大 120 MiB）；悲观事务持有锁的时间默认上限为 1 小时（`max-txn-ttl`），超时报 `TTL manager has timed out` [38][41][43]。MySQL 侧没有类似的 KV 层限制，但受 `max_binlog_cache_size` 约束（默认 4GB），超限报 1197（该 MySQL 侧说明来自网络、非官方文档）[70]。\n\n**死锁与锁等待（兼容）。** 死锁由检测器自动发现，随机终止其中一个事务并返回 Error 1213；等锁超时由 `innodb_lock_wait_timeout`（默认 50 秒）控制，超时返回 1205；多个事务等同一把锁时大致按事务 `start ts` 顺序获得锁，支持 `FOR UPDATE NOWAIT`（错误码 3572）；v5.1 起还提供 `TIDB_TRX`、`DATA_LOCK_WAITS`、`DEADLOCKS` 等系统表查看锁等待和死锁等待链（仅覆盖悲观锁）[32][43]。\n\n**DDL 与事务的交互。** MySQL 中正在执行的事务会阻塞 DDL，而 TiDB 中 DDL 会成功执行，导致悲观事务提交失败并报 `ERROR 1105 (HY000): Information schema is changed`；事务执行过程中并发 `TRUNCATE TABLE` 可能报 `table doesn't exist` [32]。两侧都把 DDL 视为自动提交且不可回滚，TiDB 在事务中间执行 DDL 会先自动提交当前事务，`BEGIN`、`START TRANSACTION` 也会隐式提交上一个事务；但执行 `START TRANSACTION WITH CONSISTENT SNAPSHOT` 后，MySQL 仍能读到其他事务随后创建的表，TiDB 不能 [32][39][53]。\n\n**其他细节。** TiDB 事务中 `SAVEPOINT` 从 v6.2.0 起才支持，且 `ROLLBACK TO SAVEPOINT` 不会释放该保存点之后持有的悲观锁（MySQL 会释放），也不支持 `ROLLBACK WORK TO SAVEPOINT` 语法；`ROLLBACK` 的 `AND [NO] RELEASE` 和 `AND [NO] CHAIN` 会被解析但忽略；autocommit 事务优先按乐观方式提交（`tidb_retry_limit = 0` 时仍可能报 Write Conflict）；自动提交的 `SELECT FOR UPDATE` 不等锁，语句中 `EMBEDDED SELECT` 读到的数据不加锁，`Point Get`/`Batch Point Get` 未读到数据时仍会对该主键或唯一键加锁 [32][47][58]。\n\n## 迁移前建议的检查顺序\n\n先排查应用中是否使用存储过程、触发器、事件、自定义函数、全文/空间索引、视图写入、`XA` 与列级权限等不支持项 [1][2][18][20]；再固化字符集与排序规则、`lower_case_table_names`、`explicit_defaults_for_timestamp` 等变量设置，避免依赖默认值 [1][8]；检查自增主键是否假设连续，必要时使用 `AUTO_ID_CACHE 1` [1][4][7]；最后按隔离级别依赖、间隙锁依赖、单事务大小与锁持有时长逐项评估事务代码，并优先保持默认的悲观事务模式、自行处理可重试错误 [29][32][33][34][35][38][41][43]。\n\n## 参考来源\n\n- [1] TiDB 文档：mysql-compatibility.md\n- [2] TiDB 文档：develop/dev-guide-third-party-tools-compatibility.md\n- [4] TiDB 文档：auto-increment.md\n- [7] TiDB 文档：faq/sql-faq.md\n- [8] TiDB 文档：character-set-and-collation.md\n- [10] TiDB 文档：sql-statements/sql-statement-create-table.md\n- [15] TiDB 文档：functions-and-operators/aggregate-group-by-functions.md\n- [18] 网络：https://dev.mysql.com/doc/refman/8.0/en/faqs-stored-procs.html\n- [20] 网络：https://dev.mysql.com/doc/refman//8.0/en/triggers.html\n- [26] TiDB 文档：functions-and-operators/information-functions.md\n- [27] TiDB 文档：functions-and-operators/string-functions.md\n- [29] TiDB 文档：transaction-isolation-levels.md\n- [30] TiDB 文档：develop/dev-guide-transaction-overview.md\n- [31] TiDB 文档：sql-statements/sql-statement-set-transaction.md\n- [32] TiDB 文档：pessimistic-transaction.md\n- [33] TiDB 文档：system-variables.md\n- [34] TiDB 文档：develop/dev-guide-tidb-basics.md\n- [35] TiDB 文档：optimistic-transaction.md\n- [38] TiDB 文档：develop/dev-guide-transaction-restraints.md\n- [39] TiDB 文档：transaction-overview.md\n- [41] TiDB 文档：tidb-configuration-file.md\n- [43] TiDB 文档：troubleshoot-lock-conflicts.md\n- [45] TiDB 文档：sql-statements/sql-statement-select.md\n- [47] TiDB 文档：sql-statements/sql-statement-commit.md\n- [53] 网络：https://dev.mysql.com/doc/refman/9.1/en/implicit-commit.html\n- [58] TiDB 文档：sql-statements/sql-statement-savepoint.md\n- [70] 网络：https://bugs.mysql.com/bug.php?id=43929\n- [76] 网络：https://dev.mysql.com/doc/refman/8.1/en/innodb-next-key-locking.html\n- [78] 网络：https://dev.mysql.com/doc/refman/26.7/en/innodb-transaction-isolation-levels.html",
+      "llm_logs": [
+        {
+          "node": "planner",
+          "prompt_tokens": 521,
+          "completion_tokens": 427,
+          "cache_hit_tokens": 384,
+          "duration_ms": 2898
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 1941,
+          "completion_tokens": 108,
+          "cache_hit_tokens": 1536,
+          "duration_ms": 761
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 5915,
+          "completion_tokens": 156,
+          "cache_hit_tokens": 2048,
+          "duration_ms": 1069
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 10435,
+          "completion_tokens": 376,
+          "cache_hit_tokens": 6016,
+          "duration_ms": 2832
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 16024,
+          "completion_tokens": 206,
+          "cache_hit_tokens": 10752,
+          "duration_ms": 2316
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 18490,
+          "completion_tokens": 2876,
+          "cache_hit_tokens": 16128,
+          "duration_ms": 12861
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 1946,
+          "completion_tokens": 203,
+          "cache_hit_tokens": 1536,
+          "duration_ms": 1995
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 10374,
+          "completion_tokens": 411,
+          "cache_hit_tokens": 2048,
+          "duration_ms": 2746
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 18414,
+          "completion_tokens": 539,
+          "cache_hit_tokens": 10752,
+          "duration_ms": 3024
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 26626,
+          "completion_tokens": 3343,
+          "cache_hit_tokens": 18944,
+          "duration_ms": 16078
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 32640,
+          "completion_tokens": 1616,
+          "cache_hit_tokens": 29952,
+          "duration_ms": 6613
+        },
+        {
+          "node": "writer",
+          "prompt_tokens": 3086,
+          "completion_tokens": 4451,
+          "cache_hit_tokens": 256,
+          "duration_ms": 17009
+        }
+      ],
+      "n_tools": 23,
+      "route": "team",
+      "sub_questions": [
+        "从 MySQL 迁移到 TiDB 时，在 SQL 功能层面有哪些兼容性差异需要注意（例如 SQL 语法、内置函数、数据类型、DDL/DML 语句、字符集与排序规则、自增主键、视图与存储过程等），哪些 MySQL 特性在 TiDB 中不支持或行为不同？",
+        "从 MySQL 迁移到 TiDB 时，在事务行为层面有哪些兼容性差异需要注意（例如事务隔离级别、显式事务与隐式提交、悲观锁与乐观锁、锁等待与死锁处理、大事务限制、跨分片/分布式事务语义等），哪些 MySQL 事务语义在 TiDB 中表现不同或不支持？"
+      ],
+      "cards": [
+        {
+          "index": 1,
+          "ok": true,
+          "answer": "- TiDB 不支持存储过程与函数、触发器、事件和自定义函数；[dev.mysql.com/doc/refman/8.0/en/triggers.html](https://dev.mysql.com/doc/refman//8.0/en/triggers.html) 和 [FAQ: Stored Procedures and Functions](https://dev.mysql.com/doc/refman/8.0/en/faqs-stored-procs.html) 说明 MySQL 8.0 原生支持存储例程、触发器和事件调度器，但 MySQL 一侧的具体支持范围以官方手册为准。（出处：mysql-compatibility.md；develop/dev-guide-third-party-tools-compatibility.md；https://dev.mysql.com/doc/refman//8.0/en/triggers.html；https://dev.mysql.com/doc/refman/8.0/en/faqs-stored-procs.html）\n- TiDB 不支持以下语法或功能：全文语法与索引，空间类型（GIS/GEOMETRY）的函数、数据类型和索引，`XA` 语法，列级权限，`ascii`、`latin1`、`binary`、`utf8`、`utf8mb4`、`gbk`、`gb18030` 之外的字符集，`CHECK TABLE`、`CHECKSUM TABLE`、`REPAIR TABLE`、`OPTIMIZE TABLE`、`HANDLER`、`CREATE TABLESPACE`、`CREATE TABLE tblName AS SELECT`、降序索引、`SKIP LOCKED`；TiDB 能解析 `LATERAL` 派生表语法，但不能执行使用该语法的查询，`JOIN` 的 `ON` 子句中的子查询也不支持。（出处：mysql-compatibility.md）\n- 默认字符集和排序规则不同：TiDB 默认字符集为 `utf8mb4`，排序规则为 `utf8mb4_bin`；MySQL 5.7 默认 `latin1` 和 `utf8mb4_general_ci`，MySQL 8.x 默认 `utf8mb4` 和 `utf8mb4_0900_ai_ci`。依赖隐式默认排序规则会带来语义差异：在 v7.4.0 之前，如果连接排序规则使用 `utf8mb4_0900_ai_ci`，TiDB 会回退到 `utf8mb4_bin`；从 v7.4.0 起，TiDB 才支持遵循客户端配置并使用 `utf8mb4_0900_ai_ci`。（出处：mysql-compatibility.md；character-set-and-collation.md）\n- `lower_case_table_names` 在 TiDB 中仅支持设置为 `2`，与 Linux 上 MySQL 默认的 `0`（表名和库名区分大小写）不同；`explicit_defaults_for_timestamp` 在 TiDB 中仅支持 `ON`，MySQL 5.7 默认为 `OFF`；默认 SQL mode 与 MySQL 8.x 也有差异，例如 TiDB 含有 `NO_AUTO_CREATE_USER`。（出处：mysql-compatibility.md）\n- TiDB 的自增 ID 只保证唯一和整体单调递增，不保证连续；多 TiDB server 并发写入时采用批量分配，会出现缺号甚至后插入的 ID 更小。建表时 `AUTO_ID_CACHE 1` 会启用兼容 MySQL 的自增列模式，使 ID 严格全局递增、间隙最小；未指定主键时，`_tidb_rowid` 与自增列共用分配器，会导致步长为 2 的跳号。（出处：mysql-compatibility.md；auto-increment.md；faq/sql-faq.md）\n- TiDB 不支持给已有列添加 `AUTO_INCREMENT` 属性；移除该属性后也不能恢复。是否允许移除 `AUTO_INCREMENT` 由 `tidb_allow_remove_auto_inc` 控制；在 v7.0.0 之前，自增列必须为主键或索引前缀。（出处：mysql-compatibility.md）\n- TiDB 中的视图不可更新，不支持对视图执行 `UPDATE`、`INSERT`、`DELETE` 等写入操作。（出处：mysql-compatibility.md）\n- DDL 层面的差异：TiDB 会解析并忽略 `HASH`、`BTREE`、`RTREE` 索引类型和索引列上的 `[ASC | DESC]`；可以解析 `FULLTEXT` 语法，但不能使用全文索引；不支持 `COMMENT ... WITH PARSER`；分区表只支持 `HASH`、`RANGE`、`LIST`、`KEY`，不支持 `SUBPARTITION` 以及 `CHECK`、`OPTIMIZE`、`REPAIR`、`IMPORT`、`DISCARD`、`REBUILD PARTITION`，遇到其他分区类型会报 warning，并把表当作普通表处理，且不同分区类型只支持特定的分区变更操作。（出处：mysql-compatibility.md；sql-statements/sql-statement-create-table.md）\n- `SELECT` 与 `GROUP BY` 的行为差异：TiDB 不支持 `SELECT ... INTO @变量`；`SELECT ... GROUP BY expr` 的返回结果与 MySQL 5.7 不一致，MySQL 5.7 等价于 `GROUP BY expr ORDER BY expr`；TiDB 的 `ONLY_FULL_GROUP_BY` 语义比 MySQL 5.7 宽松，例如 `SELECT DISTINCT a,b ... ORDER BY c` 在 TiDB 中可以通过。（出处：mysql-compatibility.md；functions-and-operators/aggregate-group-by-functions.md）\n- TiDB 支持常用内置函数，但有一部分内置函数未支持，可用 `SHOW BUILTINS` 查询；以下信息函数不支持：`CHARSET()`、`COERCIBILITY()`、`COLLATION()`、`ICU_VERSION()`、`ROLES_GRAPHML()`；正则函数的 `match_type` 与 MySQL 不同：TiDB 用 `s` 对应 MySQL 的 `n`，并且不支持 `u`。（出处：mysql-compatibility.md；functions-and-operators/information-functions.md；functions-and-operators/string-functions.md）"
+        },
+        {
+          "index": 2,
+          "ok": true,
+          "answer": "- TiDB 不支持 `READ UNCOMMITTED` 和 `SERIALIZABLE`：执行 `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE` 会报 `ERROR 8048`，并提示可用 `tidb_skip_isolation_level_check=1` 跳过该检查；悲观事务下 TiDB 支持与 MySQL 兼容的 `REPEATABLE-READ` 和 `READ-COMMITTED`。MySQL InnoDB 则提供全部四种隔离级别（默认 REPEATABLE READ），因此依赖 READ UNCOMMITTED 或 SERIALIZABLE 的应用迁移后需要改写。（出处：sql-statements/sql-statement-set-transaction.md；develop/dev-guide-transaction-overview.md；https://dev.mysql.com/doc/refman/26.7/en/innodb-transaction-isolation-levels.html）\n\n- TiDB 的“可重复读”实际实现的是快照隔离 (SI)，语义不同于 MySQL 可重复读：乐观事务下，即使某行在事务启动后被别的事务更新过，TiDB 的更新也会因版本可见性校验而回滚失败，而 MySQL 可重复读可以直接更新成功；TiDB 默认的悲观事务在此场景下与 MySQL 一致，可以更新成功。（出处：transaction-isolation-levels.md；pessimistic-transaction.md）\n\n- TiDB 默认使用悲观事务模式，其加锁行为与 MySQL 基本一致；若把应用切到乐观事务模式，写写冲突只在 `COMMIT` 阶段才被检测，应用必须自行捕获 `COMMIT` 错误并重试；从 v8.0.0 起，TiDB 不再支持乐观事务的自动重试，因此不确定如何处理 `COMMIT` 错误时，应保持悲观模式。（出处：optimistic-transaction.md；system-variables.md；develop/dev-guide-tidb-basics.md）\n\n- TiDB 不支持间隙锁 (gap locking)：悲观事务下，带 range 条件的 `DELETE`、`UPDATE` 和 `SELECT FOR UPDATE` 不会阻塞 range 内其他事务的并发 `INSERT`；MySQL 在默认 REPEATABLE READ 隔离级别下用 next-key lock 和 gap lock 阻塞这类插入。这是防幻读和锁冲突行为上最明显的差异。（出处：pessimistic-transaction.md；https://dev.mysql.com/doc/refman/8.1/en/innodb-next-key-locking.html）\n\n- TiDB 默认不支持 `SELECT ... LOCK IN SHARE MODE` 的共享锁语义：启用 `tidb_enable_noop_functions` 后，该语法会解析为不加锁；从 v8.3.0 起可启用 `tidb_enable_shared_lock_promotion`，但此时实际加的是与 `SELECT FOR UPDATE` 相同的排他锁；此外，悲观事务中 `SELECT FOR UPDATE` 等当前读属于不可重复读。（出处：pessimistic-transaction.md；sql-statements/sql-statement-select.md；transaction-isolation-levels.md）\n\n- 大事务限制：TiDB 在 KV 层面限制单个事务总大小默认 100 MiB（可调，最大 1 TiB），单条 KV entry 默认 6 MiB（可调，最大 120 MiB）；此外，悲观事务持有锁的时间默认上限为 1 小时（`max-txn-ttl`），超时报 `TTL manager has timed out`。MySQL 侧没有类似的 KV 层事务大小限制，但受 `max_binlog_cache_size` 约束（默认 4GB），超限报 1197；这两项限制都已查到。（出处：develop/dev-guide-transaction-restraints.md；tidb-configuration-file.md；troubleshoot-lock-conflicts.md；https://bugs.mysql.com/bug.php?id=43929）\n\n- 死锁与锁等待方面，TiDB 与 MySQL 兼容：死锁由检测器自动发现，随机终止其中一个事务并返回 Error 1213；等锁超时由 `innodb_lock_wait_timeout`（默认 50 秒）控制，超时返回 1205；多个事务等同一把锁时，大致按事务 `start ts` 顺序获得锁，并支持 `FOR UPDATE NOWAIT`，返回 MySQL 兼容错误码 3572；v5.1 起，TiDB 还提供 `TIDB_TRX`、`DATA_LOCK_WAITS`、`DEADLOCKS` 等系统表查看锁等待与死锁等待链（仅覆盖悲观锁）。（出处：pessimistic-transaction.md；troubleshoot-lock-conflicts.md）\n\n- DDL 与事务的交互行为不同：MySQL 中正在执行的事务会阻塞住 DDL，而 TiDB 中 DDL 会成功执行，导致悲观事务提交失败并报 `ERROR 1105 (HY000): Information schema is changed`；事务执行过程中并发 `TRUNCATE TABLE` 可能报 `table doesn't exist`。（出处：pessimistic-transaction.md）\n\n- 隐式提交和一致性快照行为：两侧都把 DDL 视为自动提交且不可回滚，TiDB 在事务中间执行 DDL 会先自动提交当前事务，`BEGIN`、`START TRANSACTION` 也会隐式提交上一个事务（MySQL 官方手册列出了完整的隐式提交语句清单）；但执行 `START TRANSACTION WITH CONSISTENT SNAPSHOT` 之后，MySQL 仍能读到其他事务随后创建的表，TiDB 不能。（出处：transaction-overview.md；pessimistic-transaction.md；https://dev.mysql.com/doc/refman/9.1/en/implicit-commit.html）\n\n- 其他需要在事务语义层面注意的点包括：TiDB 事务中 `SAVEPOINT` 从 v6.2.0 起才支持，且 `ROLLBACK TO SAVEPOINT` 不会释放在该保存点之后持有的悲观锁（MySQL 会释放该保存点之后持有的锁），同时不支持 `ROLLBACK WORK TO SAVEPOINT` 语法；`ROLLBACK` 的 `AND [NO] RELEASE` 和 `AND [NO] CHAIN` 在 TiDB 中会被解析但忽略；autocommit 事务优先按乐观方式提交（`tidb_retry_limit = 0` 时仍可能报 Write Conflict），自动提交的 `SELECT FOR UPDATE` 不等锁，语句中 `EMBEDDED SELECT` 读到的数据不加锁，`Point Get`/`Batch Point Get` 未读到数据时仍会对该主键或唯一键加锁。（出处：sql-statements/sql-statement-savepoint.md；sql-statements/sql-statement-commit.md；pessimistic-transaction.md）"
+        }
+      ],
+      "sources": {
+        "mysql-compatibility.md": 1,
+        "develop/dev-guide-third-party-tools-compatibility.md": 2,
+        "dm/dm-best-practices.md": 3,
+        "auto-increment.md": 4,
+        "releases/release-6.4.0.md": 5,
+        "releases/release-6.5.0.md": 6,
+        "faq/sql-faq.md": 7,
+        "character-set-and-collation.md": 8,
+        "migrate-from-mariadb.md": 9,
+        "sql-statements/sql-statement-create-table.md": 10,
+        "sql-statements/sql-statement-drop-table.md": 11,
+        "dm/dm-precheck.md": 12,
+        "foreign-key.md": 13,
+        "constraints.md": 14,
+        "functions-and-operators/aggregate-group-by-functions.md": 15,
+        "functions-and-operators/date-and-time-functions.md": 16,
+        "http://dev.mysql.com/doc/refman/8.0/en/stored-program-restrictions.html": 17,
+        "https://dev.mysql.com/doc/refman/8.0/en/faqs-stored-procs.html": 18,
+        "https://dev.mysql.com/doc/refman/8.0/en/faqs-stored-procs.html?ff=nopfpls": 19,
+        "https://dev.mysql.com/doc/refman//8.0/en/triggers.html": 20,
+        "https://dev.mysql.com/doc/refman/8.0/en/stored-routines-last-insert-id.html": 21,
+        "oracle-functions-to-tidb.md": 22,
+        "sql-statements/sql-statement-query-watch.md": 23,
+        "sql-statements/sql-statement-show-traffic-jobs.md": 24,
+        "releases/release-2.1.19.md": 25,
+        "functions-and-operators/information-functions.md": 26,
+        "functions-and-operators/string-functions.md": 27,
+        "functions-and-operators/encryption-and-compression-functions.md": 28,
+        "transaction-isolation-levels.md": 29,
+        "develop/dev-guide-transaction-overview.md": 30,
+        "sql-statements/sql-statement-set-transaction.md": 31,
+        "pessimistic-transaction.md": 32,
+        "system-variables.md": 33,
+        "develop/dev-guide-tidb-basics.md": 34,
+        "optimistic-transaction.md": 35,
+        "develop/dev-guide-optimistic-and-pessimistic-transaction.md": 36,
+        "best-practices/tidb-best-practices.md": 37,
+        "develop/dev-guide-transaction-restraints.md": 38,
+        "transaction-overview.md": 39,
+        "faq/migration-tidb-faq.md": 40,
+        "tidb-configuration-file.md": 41,
+        "functions-and-operators/locking-functions.md": 42,
+        "troubleshoot-lock-conflicts.md": 43,
+        "information-schema/information-schema-deadlocks.md": 44,
+        "sql-statements/sql-statement-select.md": 45,
+        "best-practices/ddl-introduction.md": 46,
+        "sql-statements/sql-statement-commit.md": 47,
+        "releases/release-5.0.0-rc.md": 48,
+        "develop/dev-guide-timeouts-in-tidb.md": 49,
+        "pipelined-dml.md": 50,
+        "ticdc/ticdc-faq.md": 51,
+        "grafana-tidb-dashboard.md": 52,
+        "https://dev.mysql.com/doc/refman/9.1/en/implicit-commit.html": 53,
+        "http://dev.mysql.com/doc/refman/4.1/en/implicit-commit.html": 54,
+        "http://dev.mysql.com/doc/refman/5.5/en/implicit-commit.html": 55,
+        "https://dev.mysql.com/doc/refman/8.2/en/implicit-commit.html": 56,
+        "https://dev.mysql.com/doc/refman/26.10/en/implicit-commit.html": 57,
+        "sql-statements/sql-statement-savepoint.md": 58,
+        "releases/release-6.2.0.md": 59,
+        "develop/dev-guide-choose-driver-or-orm.md": 60,
+        "develop/dev-guide-transaction-troubleshoot.md": 61,
+        "releases/release-8.0.0.md": 62,
+        "troubleshoot-write-conflicts.md": 63,
+        "https://www.vincentschmalbach.com/how-mysql-innodb-gap-locks-affect-concurrent-inserts": 64,
+        "https://www.vincentschmalbach.com/row-locks-vs-table-locks-in-mysql-innodb": 65,
+        "http://dev.cs.ovgu.de/db/mysql/InnoDB-transaction-model.html": 66,
+        "https://academictutorials.com/interview-questions/dbms-interview-questions-set-2-q25": 67,
+        "https://oneuptime.com/blog/post/2026-03-31-mysql-repeatable-read-isolation-level/view": 68,
+        "https://cloud.tencent.com/developer/ask/sof/113336110": 69,
+        "https://bugs.mysql.com/bug.php?id=43929": 70,
+        "https://juejin.cn/post/7154012038333726751": 71,
+        "https://www.cnblogs.com/DataArt/p/10230523.html": 72,
+        "https://bugs.mysql.com/15537": 73,
+        "https://dev.mysql.com/doc/refman/5.7/en/innodb-next-key-locking.html?_onesearch_fresh=1794213733878261000": 74,
+        "http://dev.mysql.com/doc/refman/5.7/en/innodb-next-key-locking.html": 75,
+        "https://dev.mysql.com/doc/refman/8.1/en/innodb-next-key-locking.html": 76,
+        "https://ivanluminaria.com/en/posts/mysql/mysql-gap-lock-e-next-key-lock-diagnosi-dei-deadlock-con-show-engine-innodb": 77,
+        "https://dev.mysql.com/doc/refman/26.7/en/innodb-transaction-isolation-levels.html": 78,
+        "https://oneuptime.com/blog/post/2026-03-31-mysql-what-is-a-transaction-isolation-level-in-mysql/view": 79,
+        "https://www.masaischool.com/resources/acid-properties-in-dbms-explained": 80,
+        "https://web.archive.org/web/20160519005923/https:/dev.mysql.com/doc/refman/5.5/en/innodb-transaction-isolation-levels.html": 81,
+        "https://amp.flylib.com/books/en/1.142.1/transactional_support_in_mysql.html": 82
+      },
+      "hits": [
+        1,
+        2,
+        3,
+        5,
+        6,
+        7
+      ],
+      "n_claims": 18,
+      "problems": [
+        {
+          "claim": 5,
+          "quote": "整体单调递增",
+          "reason": "原文7只说自增 ID 保证自增且唯一、不保证连续，并明确多 TiDB server 并发时后插入数据的 ID 可能更小，未支持“整体单调递增”。"
+        },
+        {
+          "claim": 12,
+          "quote": "这是防幻读与锁冲突行为上最明显的差异",
+          "reason": "原文32和76只说明 TiDB 不支持 gap locking、MySQL 使用 next-key lock 和 gap lock，并未评价这是“最明显”的差异。"
+        },
+        {
+          "claim": 14,
+          "quote": "MySQL 侧没有类似的 KV 层限制",
+          "reason": "原文70只讨论 max_binlog_cache_size 超限时报 1197，没有比较或否定 MySQL 是否有 KV 层限制。"
+        },
+        {
+          "claim": 14,
+          "quote": "默认 4GB",
+          "reason": "原文70未提到 max_binlog_cache_size 的默认值。"
+        },
+        {
+          "claim": 16,
+          "quote": "两侧都把 DDL 视为自动提交且不可回滚",
+          "reason": "原文53指出使用 TEMPORARY 的 CREATE TABLE、DROP TABLE 不会提交事务（虽然不可回滚），并非所有 DDL 都自动提交；TiDB 侧由原文39支持。"
+        }
+      ],
+      "check_cost": 0.020954568
+    },
+    {
+      "id": "wide-02",
+      "agent": "single",
+      "question": "TiDB 的乐观事务和悲观事务有什么区别？默认用哪种、怎么切换，各适合什么场景、有哪些需要注意的地方？",
+      "n_points": 8,
+      "latency_ms": 15181,
+      "answer": "## 一、核心区别\n\n两种模式的根本区别在于**冲突检测的时机**：\n\n| | 乐观事务 | 悲观事务 |\n|---|---|---|\n| 加锁时机 | 提交时才做冲突检测 | 执行阶段就加锁，先到先得 [4] |\n| 冲突处理 | 提交失败则回滚/重试，之前的操作都白做 [4] | 加锁阶段就挡住，避免重试 [4] |\n| 应用复杂度 | 需要应用端重试机制处理 COMMIT 返回的错误 [6] | 更直观、更易实现 [6] |\n| 读语义 | 快照读 | 引入快照读（`SELECT`）与当前读（`UPDATE`/`DELETE`/`INSERT`/`SELECT FOR UPDATE`） [2] |\n\n官方术语表中的定义：开启乐观事务后，TiDB 仅在事务最终提交时才进行冲突检测，适合读多写少的并发场景 [5]；悲观事务则是在真正提交事务前，先尝试对需要修改的资源上锁，确保事务能成功后才开始提交 [6]。\n\n## 二、默认值与切换方法\n\n**默认是悲观事务**：自 v3.0.8 开始，TiDB 默认使用悲观事务模式，与 MySQL 一致 [2][8]。系统变量 `tidb_txn_mode` 默认值为 `pessimistic` [1]。\n\n⚠️ 一个容易踩的坑：如果集群是从 v3.0.7 及之前版本**升级**到 v3.0.8 及之后的，默认事务模式**不会改变**，只有**新创建的集群**才默认悲观模式 [3][8][1]。\n\n切换方法：\n\n```sql\n-- 全局切换（影响所有新创建的 session 的显式事务）\nSET GLOBAL tidb_txn_mode = 'pessimistic';\nSET GLOBAL tidb_txn_mode = 'optimistic';   -- 设为 'optimistic' 或 '' 即乐观事务\n\n-- 会话级\nSET SESSION tidb_txn_mode = \"optimistic\";\n\n-- 显式指定单个事务，优先级高于 tidb_txn_mode，两者可混用\nBEGIN PESSIMISTIC;\nBEGIN OPTIMISTIC;\nBEGIN /*T! PESSIMISTIC */;   -- 兼容写法\n```\n`tidb_txn_mode` 的作用域为 SESSION | GLOBAL，可选值为 `pessimistic`、`optimistic` [1]；`BEGIN PESSIMISTIC;` 和 `BEGIN OPTIMISTIC;` 的优先级高于该系统变量，因此支持悲观与乐观事务混合使用 [2]。\n\n## 三、适用场景\n\n**乐观事务**\n- 适合冲突率不高、写冲突较少的负载，这时的直接提交大概率成功 [6][7]\n- 多语句事务下性能更优，例如 `BEGIN; INSERT...; INSERT...; COMMIT;` [6]\n- 读多写少的并发场景 [5]\n\n**悲观事务**\n- 适合可能存在写冲突的一般负载，提供更强的一致性保障 [6]\n- 冲突率高的场景：提前上锁的代价小于事后回滚的代价，还能以较低代价解决“多个并发事务互相冲突导致谁也成功不了”的问题 [6]\n- 需要 `SELECT FOR UPDATE` 提前锁定数据的场景 [4]\n- 计数器这类极端高冲突场景，官方建议用悲观锁，或在架构层把计数器放到 Redis [4]\n\n## 四、注意事项\n\n### 乐观事务\n\n1. **v8.0.0 起不再支持乐观事务自动重试**：`tidb_disable_txn_auto_retry` 已被废弃，`tidb_retry_limit`（默认 10）仅适用于乐观事务。发生冲突时需在应用里捕获错误并重试，或改用悲观事务 [2][5]。\n2. **必须能正确处理 COMMIT 返回的所有错误**：如果应用不能正确处理，官方明确建议直接使用悲观事务 [1]。\n3. **旧版本开启自动重试会破坏隔离级别**：重试只重新执行写语句、不重放读语句，写版本变成重试时的 `start_ts`，因此存在依赖查询结果来更新的语句时无法保证可重复读，可能造成更新丢失 [1]。\n4. **语句数限制**：单个事务默认最多 5000 条语句，超出会报 `statement count 5001 exceeds the transaction limitation`；该限制只在可重试的乐观事务中生效，悲观事务或关闭重试后不受此限 [6][4]。\n5. **事务大小限制**：单个事务总大小默认不超过 100 MB（`txn-total-size-limit` 可调，最大 1 TB），实际还取决于可用内存，进程内存消耗可能是提交事务大小的 2 到 3 倍以上 [8]。\n6. **与 MySQL 可重复读的差异**：MySQL 更新时不校验当前版本是否可见，而 TiDB 乐观事务会因此回滚导致事务失败 [4]。\n\n### 悲观事务\n\n1. **不支持间隙锁**：`WHERE` 中使用 range 时，TiDB 执行 DML 和 `SELECT FOR UPDATE` 不会阻塞 range 内并发的 DML 插入（MySQL 会阻塞） [4]。\n2. **不支持 `SELECT LOCK IN SHARE MODE`**：默认仅解析不处理；可用 `tidb_enable_noop_functions` 兼容语法但效果等同于没加锁 [4]。从 v8.3.0 起可用 `tidb_enable_shared_lock_promotion` 让它产生加锁行为，但实际加的是排他锁而非共享锁 [1]。\n3. **DDL 可能导致悲观事务提交失败**：MySQL 中 DDL 会被执行中的事务阻塞，而 TiDB 中 DDL 会成功，导致悲观事务报 `ERROR 1105 (HY000): Information schema is changed`；并发 `TRUNCATE TABLE` 可能导致 `table doesn't exist` [1]。\n4. **autocommit 事务仍优先走乐观提交**：写冲突时重试才改用悲观提交，所以 `tidb_retry_limit = 0` 时 autocommit 事务遇到写冲突仍会报 `Write Conflict`；另外自动提交的 `SELECT FOR UPDATE` 不会等锁 [3]。可用 TiKV 配置 `pessimistic-auto-commit = true` 让自动提交事务也走悲观模式（默认为 false），冲突场景能把自动提交事务纳入全局等锁、减少死锁造成的时延尖刺，但无冲突且大事务（如 `INSERT INTO SELECT`）场景会性能回退 [4]。\n5. **语句中的 EMBEDDED SELECT 读到的数据不加锁** [3]。\n6. **悲观事务有执行时间上限**：默认 1 小时，可通过配置文件 `[performance]` 下的 `max-txn-ttl` 修改（期间 GC 不会影响正在执行的事务） [3]。\n7. **`START TRANSACTION WITH CONSISTENT SNAPSHOT` 行为差异**：MySQL 之后仍能读到其他事务创建的表（注：原文指 MySQL 能读到其他事务之后创建的表），TiDB 不能 [1]。\n8. **隔离级别**：悲观模式默认使用与 MySQL 行为相同的可重复读，其中当前读（for update 读）为不可重复读；也可用 `SET TRANSACTION` 设为读已提交 [6][3]。`tidb_retry_limit` 不适用于悲观事务，悲观事务重试次数由 `max_retry_count` 控制 [5]。\n\n**一句话选型建议**：如果不确定应用是否能正确处理提交阶段的写冲突错误，就直接用默认的悲观事务 [1]；如果业务写冲突很少且追求多语句事务吞吐，可考虑乐观事务，但要做好应用端重试。",
+      "llm_logs": [
+        {
+          "node": "llm",
+          "prompt_tokens": 1566,
+          "completion_tokens": 109,
+          "cache_hit_tokens": 1408,
+          "duration_ms": 1281
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 5823,
+          "completion_tokens": 146,
+          "cache_hit_tokens": 1664,
+          "duration_ms": 1010
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 10200,
+          "completion_tokens": 102,
+          "cache_hit_tokens": 5888,
+          "duration_ms": 821
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 12013,
+          "completion_tokens": 1818,
+          "cache_hit_tokens": 10240,
+          "duration_ms": 8429
+        }
+      ],
+      "n_tools": 5,
+      "hits": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ]
+    },
+    {
+      "id": "wide-02",
+      "agent": "research",
+      "question": "TiDB 的乐观事务和悲观事务有什么区别？默认用哪种、怎么切换，各适合什么场景、有哪些需要注意的地方？",
+      "n_points": 8,
+      "latency_ms": 18015,
+      "answer": "## 一、两者的核心区别\n\n| 维度 | 乐观事务 | 悲观事务 |\n|---|---|---|\n| 加锁时机 | 直接在内存中缓存修改，**提交时才做冲突检测**，遇到冲突就回滚 [1][5] | 执行阶段就尝试对要修改的资源**先加锁**，确保能成功才提交 [1][5] |\n| 冲突处理 | 提交时返回 `9007 Write conflict`，需要应用端重试 [2] | 加锁时阻塞等待，等不到锁会在 SQL 层面超时 [7 in lock-conflict] |\n| 隔离级别行为 | 快照读，DML 也基于事务开始时的快照 | 支持 RR（默认，与 MySQL 相同）和 RC，**在 RR 下 DML 基于最新已提交数据执行** [7] |\n| 应用复杂度 | 需要复杂的应用端重试机制来保证 [1] | 更直观、更容易实现 [1] |\n\n一句话概括文档的说法：乐观事务「直接提交，遇到冲突就回滚」，悲观事务「先尝试上锁，确保执行成功后才提交」[1]。\n\n## 二、默认用哪种\n\n- **默认是悲观事务（pessimistic）**。`tidb_txn_mode` 的默认值为 `pessimistic`；TiDB v3.0 支持悲观事务，自 **v3.0.8 开始默认使用悲观事务模式** [2][5]。\n- 一个需要注意的历史细节：**从 3.0.7 及更早版本升级到 >= 3.0.8 的集群，不会改变默认事务模式，只有新创建的集群才默认悲观** [2]。\n- 另外，即使开启了全局悲观模式，**autocommit 的自动提交事务默认仍走乐观模式**，除非把 `pessimistic-txn.pessimistic-auto-commit` 设为 `true`（默认 `false`）[4 in config]。开启它可以把自动提交事务纳入全局等锁管理、减少死锁抖动，但在无冲突且自动提交事务占比很高、单事务数据量大的场景（如自动提交的 `INSERT INTO SELECT`）会造成性能回退 [4 in config]。\n\n## 三、怎么切换\n\n1. **全局/会话级变量** `tidb_txn_mode`（作用域 SESSION | GLOBAL，枚举值 `pessimistic` / `optimistic`）[2]：\n\n```sql\nSET GLOBAL tidb_txn_mode = 'pessimistic';   -- 让集群所有新 session 的显式事务走悲观模式\nSET SESSION tidb_txn_mode = 'optimistic';\n```\n\n设置为 `\"optimistic\"` 或 `\"\"` 时使用乐观模式 [2]。\n\n2. **按事务显式指定**，优先级高于系统变量，因此可以让悲观、乐观事务混用 [1 in pessimistic]：\n\n```sql\nBEGIN PESSIMISTIC;\nBEGIN OPTIMISTIC;\nBEGIN /*T! PESSIMISTIC */;\n```\n\n3. 乐观事务和悲观事务**可以共存**，同一个集群里事务可以任意指定模式执行 [1 in pessimistic]。应用端也可以在 `BeginTx` 之前先 `set @@tidb_txn_mode=?` 来按连接切换 [5 in dev guide]。\n\n## 四、各适合什么场景\n\n**悲观事务**\n- 适用于**可能存在写冲突的一般负载**，提供更强的一致性保障 [6]。\n- 冲突率高的场景：提前上锁的代价小于事后回滚的代价，还能以较低代价解决「多个并发事务互相冲突导致谁也成功不了」的问题 [1]。\n- 需要 `SELECT ... FOR UPDATE` 提前锁定数据的场景 [5 in best practices]。\n\n**乐观事务**\n- 适用于**写冲突较少**的负载 [6]；直接提交大概率成功，冲突是小概率事件，此时比悲观事务处理更高效 [1]。\n- **多语句事务下性能更优**，例如 `BEGIN; INSERT...; INSERT...; COMMIT;` [6]。\n- 但一旦遇到冲突，**回滚的代价比较大** [1]。如果业务把数据库当计数器用、并发度高，乐观模式会产生大量重试甚至超时，文档建议改悲观锁或在架构层面解决（如把计数器放 Redis）[5 in best practices]。\n\n## 五、需要注意的地方\n\n**乐观事务**\n- 不能像悲观事务那样用 `affected_rows` 判断语句是否成功，要把事务看成一个整体，用最终 `COMMIT` 是否抛异常判断是否发生写冲突 [2]。\n- 应用必须正确处理 `COMMIT` 返回的所有错误；文档明确提醒：**不清楚乐观事务是什么就先不要用，拿不准就直接用悲观事务** [3]。\n- **自动重试**：v3.0.0 起默认为禁用（可能导致隔离级别被破坏），**从 v8.0.0 开始 `tidb_disable_txn_auto_retry` 被废弃，不再支持乐观事务自动重试**，冲突时需在应用里捕获错误并重试 [1][2 in optimistic]。开启自动重试（老版本）时，重试只重执行写语句、不重读，事务的 `start_ts` 会变，可能导致结果与预期不一致甚至更新丢失 [3 in optimistic]。\n\n**悲观事务**\n- 加锁行为：悲观锁在提交或回滚时释放；其他写事务会被阻塞，**读事务不阻塞**（MVCC）[1 in pessimistic]。\n- **死锁**：多个事务互相等锁会被检测器发现，其中一个被随机终止并返回 `1213` [1 in pessimistic]。\n- **等锁超时**：由 `innodb_lock_wait_timeout` 控制（默认 50 秒），超时返回 `1205`；时间过长说明业务逻辑需要调整 [1 in pessimistic][7 in lock-conflict]。\n- **`Point Get` / `Batch Point Get` 没读到数据时，仍会对给定主键或唯一键加锁**，阻塞其他事务对相同主键、唯一键加锁或写入 [1 in pessimistic]。\n- 支持 `FOR UPDATE NOWAIT`，遇到锁不阻塞，直接返回 `3572` [1 in pessimistic]。\n- 悲观锁有 TTL 上限（默认 1 小时，`performance.max-txn-ttl`），执行时间超过 1 小时的悲观事务可能提交失败并报 `TTL manager has timed out` [2 in lock-conflict]。\n- **`pessimistic lock retry limit reached`**：悲观事务遇到 write conflict 会用最新数据重试该语句，次数由 `pessimistic-txn.max-retry-count` 控制；高并发锁同一行时可考虑 `tidb_pessimistic_txn_fair_locking`（新集群默认 ON，但可能降低吞吐、抬高平均延迟）[5 in lock-conflict]。\n- **内存悲观锁**（v6.0.0 引入，`pessimistic-txn.in-memory` 默认 `true`）：锁通常只存在 Region leader 内存中，性能更好，但节点故障或网络隔离时**悲观锁可能丢失，导致悲观事务提交失败**。如果业务依赖加锁、等锁机制，或要在集群异常时尽可能保证提交成功率，应关闭该功能 [1][2 in in-memory]。\n- 隔离级别差异：悲观事务默认 RR，**其 DML 基于已提交的最新数据执行，行为与 MySQL 相同，但与 TiDB 乐观事务不同**，迁移或改造时要留意 [7]。\n\n**两者共同的限制**\n- 单个事务大小默认不超过 100MB（`txn-total-size-limit`，最大可调到 1TB，实际受机器内存影响），单行不超过 6MB（`txn-entry-size-limit`）[3][8 in config]。大事务会拖慢提交、增加冲突概率，失败回滚也会带来性能开销 [1 in faq]。v6.5.0 起不再推荐用该配置项，事务内存改为计入会话内存由 `tidb_mem_quota_query` 控制 [6][7 in config]。",
+      "llm_logs": [
+        {
+          "node": "planner",
+          "prompt_tokens": 526,
+          "completion_tokens": 153,
+          "cache_hit_tokens": 384,
+          "duration_ms": 1128
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 1566,
+          "completion_tokens": 95,
+          "cache_hit_tokens": 1408,
+          "duration_ms": 592
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 5656,
+          "completion_tokens": 116,
+          "cache_hit_tokens": 1536,
+          "duration_ms": 1360
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 9716,
+          "completion_tokens": 212,
+          "cache_hit_tokens": 5760,
+          "duration_ms": 1225
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 14017,
+          "completion_tokens": 1786,
+          "cache_hit_tokens": 9856,
+          "duration_ms": 8742
+        }
+      ],
+      "n_tools": 6,
+      "route": "single",
+      "sub_questions": [
+        "TiDB 的乐观事务和悲观事务有什么区别？默认用哪种、怎么切换，各适合什么场景、有哪些需要注意的地方？"
+      ],
+      "hits": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ]
+    },
+    {
+      "id": "wide-03",
+      "agent": "single",
+      "question": "怎样给 TiDB 集群做备份和恢复？如果想恢复到任意时间点，要怎么做、有什么限制？",
+      "n_points": 8,
+      "latency_ms": 21700,
+      "answer": "TiDB 的备份与恢复由 **BR（Backup & Restore）** 工具（命令行 `tiup br ...`）完成，分为**快照（全量）备份/恢复**和**日志备份/PITR**两条线。以下是基于官方文档的整理。\n\n---\n\n## 一、备份：推荐两种方式一起用\n\nTiDB 支持两类备份，官方推荐**组合使用**：开启日志备份，并定期做快照（全量）备份 [6]。\n\n**1) 开启日志备份**（持续运行，备份 TiKV 的 KV 变更记录）\n\n```shell\ntiup br log start --task-name=pitr --pd \"${PD_IP}:2379\" \\\n--storage 's3://backup-101/logbackup?access-key=${access-key}&secret-access-key=${secret-access-key}'\n```\n\n- **一个集群只能启动一个日志备份任务** [7]\n- 任务在每个 TiKV 节点上持续运行，以小批量形式定期把变更数据备份到存储 [6]\n- 查看状态：`tiup br log status --task-name=pitr --pd=\"${PD_IP}:2379\"`；输出中的 `checkpoint[global]` 就是“备份数据可恢复的最近时间点”[8]\n\n**2) 定期执行快照（全量）备份**（例如每天零点）\n\n```shell\ntiup br backup full --pd \"${PD_IP}:2379\" \\\n--storage 's3://backup-101/snapshot-${date}?access-key=${access-key}&secret-access-key=${secret-access-key}'\n```\n[1]\n\n**存储与目录规划**：推荐用 Amazon S3 / GCS / Azure Blob Storage；自建机房可用 MinIO（S3 协议）或挂载 NFS。全量备份与日志备份放在同一父目录下（如 `backup-${cluster-id}/fullbackup-202209081330`、`backup-${cluster-id}/logbackup`）方便管理 [1][8]。如果既没挂 NFS 也没用远端存储，备份数据会散落在各 TiKV 本地文件系统中，官方明确说**不推荐**，且直接恢复会报 `SST file not found` [1]。\n\n**资源要求**：TiKV 节点需额外准备至少 2 个 CPU core 和高性能磁盘；推荐 br 工具跑在 8 核+/16 GB+ 的节点上；网络带宽和存储 IOPS 也可能成为瓶颈 [7]。\n\n---\n\n## 二、恢复：全量恢复 vs PITR\n\n### 1) 恢复某个全量备份\n\n```shell\ntiup br restore full \\\n--pd \"${PD_IP}:2379\" \\\n--with-sys-table \\\n--storage \"s3://${backup_collection_addr}/snapshot-${date}?access-key=${access-key}&secret-access-key=${secret-access-key}\" \\\n--ratelimit 128 \\\n--log-file restorefull.log\n```\n\n- `--with-sys-table`：同时恢复部分系统表数据（账号权限、SQL Binding、统计信息等），但暂不支持 `mysql.stat_*` 和 `mysql.tidb`、`mysql.global_variables` 等 [1]\n- `--ratelimit`：每个 TiKV 的恢复速度上限（MiB/s）[1]\n\n**只恢复部分库/表**：可以用 `tiup br restore db --db 库名`、`tiup br restore table --db --table`，或用 `--filter`/`-f` 做表库过滤 [3][5]。\n\n### 2) 恢复到任意时间点（PITR）\n\n用 `tiup br restore point`，需要指定**要恢复的时间点**、**该时间点之前最近的快照备份**、**日志备份数据**，BR 会自动判断并依次恢复 [2]：\n\n```shell\ntiup br restore point --pd \"${PD_IP}:2379\" \\\n--storage='s3://backup-101/logbackup?access-key=${access-key}&secret-access-key=${secret-access-key}' \\\n--full-backup-storage='s3://backup-101/snapshot-${date}?access-key=${access-key}&secret-access-key=${secret-access-key}' \\\n--restored-ts '2022-05-15 18:00:00+0800'\n```\n[1]\n\n关键参数 [4]：\n- `--restored-ts`：恢复到的时间点；不指定则恢复到日志备份数据最后的可恢复时间点（checkpoint）\n- `--start-ts`：日志恢复的起始时间点；**如果只恢复日志备份数据、不恢复快照备份，必须指定**\n- `--full-backup-storage`：快照备份地址，应选**恢复时间点之前最近的那次**快照\n- `--pitr-concurrency`、`--pitr-batch-count`、`--pitr-batch-size`：控制日志恢复的并发与批次（默认批大小 16 MiB、批文件数 8）[4][6]\n\n恢复过程分两个阶段：全量恢复（Full Restore）→ 日志恢复（Restore Meta Files 和 Restore KV Files）[1]。\n\n**性能参考**：日志恢复约 30 GiB/h（单 TiKV 平均），全量恢复可达 2 TiB/h（单 TiKV 平均）[2]；全量备份恢复速度可达单 TiKV 存储节点 1 GiB/s 且可扩展 [4]。可通过调大 `import.num-threads`（TiKV）和 `pitr-concurrency` 提升恢复性能 [2]。\n\n---\n\n## 三、PITR 的限制与注意事项\n\n**总体使用限制**（来自“使用须知 > 使用限制”）[1]：\n- **PITR 仅支持恢复到全新的空集群**（这是最重要的一条）\n- PITR 不支持恢复系统表中用户表和权限表的数据\n- 不支持在一个集群上**同时**运行多个数据备份任务\n- 不建议备份正在恢复的表，否则备份数据可能异常\n- PITR 数据恢复任务运行期间，不支持同时运行日志备份任务，也不支持通过 TiCDC 同步数据到下游集群\n\n> 版本差异说明：从 **v8.5.5 和 v9.0.0** 开始，默认情况下**可以在日志备份任务运行期间执行 PITR**，系统会自动处理兼容性。但恢复操作的时间窗口内可能有数据不一致的风险，系统会在外部存储写元数据标记不一致的时间段和数据范围 `[t1, t2)`；此时只能恢复到 `t1`，或在 `t2` 之后重新做快照备份再继续 PITR [2]。另外 v8.5.5 起支持**表级 PITR**（用过滤器从日志备份恢复单表）[7][8]。\n\n**日志恢复相关的具体限制**：\n- **第一次恢复集群时，必须指定全量快照数据**，否则可能因 Table ID 重写规则导致部分新建表数据不正确（issue #54418）[3]\n- **不支持重复恢复某段时间区间的日志**（如多次重复恢复 `[t1=10, t2=20)`），可能造成数据不正确 [3]\n- 多次恢复不同时间区间必须**保证日志连续性**：先恢复 `[t1,t2)`、`[t2,t3)`、`[t3,t4)` 正确；跳过 `[t2,t3)` 直接恢复 `[t3,t4)` 可能导致数据不正确 [6]\n- 若 `--full-backup-storage` 指向**增量备份**地址，需把 `--allow-pitr-from-incremental` 设为 `true` [5]\n\n**备份侧会影响 PITR 可用性的限制**：\n- TiDB Lightning **物理导入模式**导入的数据**不支持日志备份**，因此无法通过 PITR 恢复；如需使用，应在导入完成后做一次快照备份，这样 PITR 只能恢复到该快照之后的时间点 [5]\n- 执行 `br log pause` 后，程序会把 checkpoint 设为 service safepoint，**最多只保留最近 24 小时内**的 MVCC 数据（`--gc-ttl` 默认 86400 秒）；暂停超过 24 小时，对应数据会被 GC，`br log resume` 会报 `ErrBackupGCSafepointExceeded`，此时只能 `br log stop` 后重新 `br log start` 并配一次新的全量备份 [1][6][4]\n- `br log stop` 后重启任务时 `--storage` 必须与停止前一致，且不需要填 `--start-ts`；如果停机时间过长导致 MVCC 被 GC，同样会报 `ErrBackupGCSafepointExceeded`，只能换日志路径重新创建任务 [7]\n\n**备份数据的生命周期管理**：做 PITR 既需要恢复时间点之前的全量备份，也需要全量备份到恢复时间点之间的日志备份，所以清理过期数据时**建议只清理全量快照之前的日志备份**（`tiup br log truncate --until=... --storage=...`，清理速度约 600 GB/h）[3][2]。\n\n**断点恢复（restore point 中途失败重试）**：首次进入日志恢复阶段时，BR 会记录上游集群 ID 和 `start-ts`/`restored-ts` 范围；重试时**必须指定与断点记录相同的 `start-ts` 和 `restored-ts`**，否则会报错。另外恢复期间不要向集群写入/删除数据或删表，否则影响重试准确性（v8.5.5 起若删除正在恢复的表，重试时可能 checksum 校验失败或数据丢失，应先执行 `br abort` 再 DROP）[7][8][3]。\n\n---\n\n**一句话总结**：日常用 `tiup br log start` 开日志备份 + `tiup br backup full` 定期快照；手动恢复用 `tiup br restore full`，要回到任意时间点用 `tiup br restore point --restored-ts xxx`，但目标必须是全新空集群，且日志要连续不重复、首次必须带快照备份。",
+      "llm_logs": [
+        {
+          "node": "llm",
+          "prompt_tokens": 1562,
+          "completion_tokens": 124,
+          "cache_hit_tokens": 1408,
+          "duration_ms": 769
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 5629,
+          "completion_tokens": 107,
+          "cache_hit_tokens": 1664,
+          "duration_ms": 1773
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 9810,
+          "completion_tokens": 183,
+          "cache_hit_tokens": 5632,
+          "duration_ms": 1116
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 14510,
+          "completion_tokens": 470,
+          "cache_hit_tokens": 9984,
+          "duration_ms": 2962
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 17358,
+          "completion_tokens": 2247,
+          "cache_hit_tokens": 14976,
+          "duration_ms": 10066
+        }
+      ],
+      "n_tools": 7,
+      "hits": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        8
+      ]
+    },
+    {
+      "id": "wide-03",
+      "agent": "research",
+      "question": "怎样给 TiDB 集群做备份和恢复？如果想恢复到任意时间点，要怎么做、有什么限制？",
+      "n_points": 8,
+      "latency_ms": 22193,
+      "answer": "## 一、选哪个工具\n\n- 数据量小（例如小于 50 GiB）、不追求速度：用 **Dumpling 导出 + TiDB Lightning 导入** [5]\n- 数据量大 / 要快：用 **BR（Backup & Restore）**，适用于 v4.0 及以上 [1]\n- 需要实时增量：TiCDC [3]\n- 需要恢复到任意时间点（PITR）：BR 的**日志备份 + 快照备份**组合 [6]\n- 新的增量备份（`--lastbackupts`）已停止开发迭代，官方推荐用日志备份替代 [5 的增量备份文档]\n\n## 二、日常备份怎么做\n\n**1）开启日志备份（只启动一次，长期运行）**——一个集群只能启动一个日志备份任务 [7]：\n\n```shell\ntiup br log start --task-name=pitr --pd \"${PD_IP}:2379\" \\\n--storage 's3://backup-101/logbackup?access-key=${access-key}&secret-access-key=${secret-access-key}'\n```\n\n状态查看：`tiup br log status --task-name=pitr --pd=...`；暂停/恢复：`tiup br log pause` / `tiup br log resume` [3]。\n\n**2）定期做快照（全量）备份**，例如每天零点 [6]：\n\n```shell\ntiup br backup full --pd \"${PD_IP}:2379\" \\\n--backupts '2022-09-08 13:30:00 +08:00' \\\n--storage \"s3://backup-101/snapshot-202209081330?access-key=${access-key}&secret-access-key=${secret-access-key}\"\n```\n\n- `--backupts`：快照对应的物理时间点（TSO 或时间戳）；用日期方式时**建议带时区**，否则 br 按本地时间构造时间戳可能备份错时间点。不指定则取备份开始时刻的快照。快照数据已被 GC 时命令会报错退出 [1]。\n- BR 支持自适应 GC，会把 backupTS 注册为 PD 的 safePoint，备份期间无需手动设 GC [2]。\n- 备份速度约单 TiKV 节点 50 MB/s ~ 100 MB/s；资源充裕时对集群影响可控制在 20% 以下，紧张时可用 TiKV `backup.num-threads` 限流 [8]。\n- 也可以只备份某个库/表，或用 `--filter` 做表库过滤 [4]。\n\n## 三、恢复\n\n**恢复快照备份**（空集群，或不存在同名 schema/table 冲突的集群）[1][4]：\n\n```shell\ntiup br restore full --pd \"${PD_IP}:2379\" \\\n--storage \"s3://backup-101/snapshot-202209081330?access-key=${access-key}&secret-access-key=${secret-access-key}\"\n```\n\n- 支持 `restore db` / `restore table` 只恢复部分库表 [7]。\n- `--with-sys-table` 可同时恢复部分系统表（账号权限、SQL Binding、统计信息等），但不支持 `mysql.stat_*`、`mysql.tidb`、`mysql.global_variables` 等 [3]。\n- 恢复速度约每 TiKV 1 GiB/s（快照）/ 每 TiKV 100 MB/s 的常见估算，具备可扩展性 [1]。\n\n**恢复到任意时间点（PITR）**：指定「时间点 + 该时间点之前最近的快照备份 + 日志备份」[1]：\n\n```shell\ntiup br restore point --pd \"${PD_IP}:2379\" \\\n--storage='s3://backup-101/logbackup?access-key=${access-key}&secret-access-key=${secret-access-key}' \\\n--full-backup-storage='s3://backup-101/snapshot-20220514000000?access-key=${access-key}&secret-access-key=${secret-access-key}' \\\n--restored-ts '2022-05-15 18:00:00+0800'\n```\n\n恢复分两阶段：全量恢复（Full Restore）+ 日志恢复（Meta Files、KV Files）。`--restored-ts` 不指定则恢复到日志备份最后一个可恢复时间点 [1][11]。如果只恢复日志不恢复快照，需要 `--start-ts` [2]。\n\n## 四、PITR 的限制与注意事项\n\n来自官方文档的使用限制 [1 的 backup-and-restore-overview]、[3][6][7]、[2 的 br-pitr-manual]、[6 的 FAQ]：\n\n1. **PITR 仅支持恢复到全新的空集群**；不支持恢复系统表中用户表和权限表的数据。\n2. **第一次恢复集群必须指定全量快照**，否则可能因 Table ID 重写规则导致部分新建表数据不正确（issue #54418）。\n3. **不支持重复恢复某段时间区间的日志**（如多次恢复 `[t1,t2)`）；多次恢复不同区间时必须保证日志连续（`[t1,t2)`→`[t2,t3)` 可以，跳过一段则可能数据不正确）。\n4. **不支持一个集群同时运行多个备份任务**；不建议备份正在恢复的表；**PITR 恢复期间不能同时跑日志备份任务，也不能用 TiCDC 同步到下游**。\n5. **TiFlash**：PITR 恢复阶段不会直接写 TiFlash，恢复完成后 br 才执行 `ALTER TABLE ... SET TIFLASH REPLICA`，副本要等从 TiKV 同步，**不能马上可用**；`exchange partition` DDL 会导致 PITR 恢复报错。\n6. **TiDB Lightning 物理导入模式**导入的数据不会被日志备份记录，因此无法通过 PITR 恢复；如必须用，导入后做一次快照备份。\n7. **日志备份暂停超过 24 小时**，对应 MVCC 数据会被 GC，不会再有备份；保留过多 MVCC 数据会影响集群容量和性能，暂停后要及时恢复 [2]。\n8. 版本相关：从 **v8.5.5 / v9.0.0** 起默认允许在日志备份运行期间执行 PITR，但恢复窗口内存在无法保证一致性的时间范围 `[t1, t2)`，此时只能恢复到 `t1`，或在 `t2` 后重新做快照并基于它做后续 PITR [7]。\n9. 若 `--full-backup-storage` 指向的是**增量备份地址**，需设 `--allow-pitr-from-incremental=true` 才能与后续日志备份兼容 [2]。\n10. 性能：PITR 全量恢复约 2 TiB/h（单 TiKV），日志恢复约 30 GiB/h（单 TiKV）；Region 多、flush 间隔短时会产生大量小文件，可适度调大 `pitr-batch-size`（默认 16 MiB）、`pitr-concurrency` 等参数 [7]。\n\n## 五、备份数据怎么管理\n\n- 建议全量备份和日志备份放同一目录（如 `backup-${cluster-id}`），全量备份目录带日期，日志备份放固定 `logbackup` 目录（每天切一个子目录）[2]。\n- 超过**备份保留期**的数据：用 `tiup br log truncate --until=<FULL_BACKUP_TS>` 清理指定时间点之前的日志备份（**建议只清理全量快照之前的日志**），再删除对应快照目录 [1]。删除日志前要保证备份链完整，否则 PITR 会缺数据。",
+      "llm_logs": [
+        {
+          "node": "planner",
+          "prompt_tokens": 522,
+          "completion_tokens": 257,
+          "cache_hit_tokens": 384,
+          "duration_ms": 1960
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 1562,
+          "completion_tokens": 140,
+          "cache_hit_tokens": 1408,
+          "duration_ms": 1079
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 5810,
+          "completion_tokens": 120,
+          "cache_hit_tokens": 1664,
+          "duration_ms": 895
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 10044,
+          "completion_tokens": 180,
+          "cache_hit_tokens": 5888,
+          "duration_ms": 1456
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 14727,
+          "completion_tokens": 132,
+          "cache_hit_tokens": 10112,
+          "duration_ms": 1121
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 17263,
+          "completion_tokens": 2024,
+          "cache_hit_tokens": 14848,
+          "duration_ms": 9522
+        }
+      ],
+      "n_tools": 7,
+      "route": "single",
+      "sub_questions": [
+        "怎样给 TiDB 集群做备份和恢复？如果想恢复到任意时间点，要怎么做、有什么限制？"
+      ],
+      "hits": [
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "id": "wide-04",
+      "agent": "single",
+      "question": "TiDB 出现写入热点通常是什么原因？怎样确认是热点问题、又该怎么处理？",
+      "n_points": 7,
+      "latency_ms": 22556,
+      "answer": "## 一、写入热点的常见原因\n\nTiDB 中一行数据是一个 KV（Key 以 TableID 为前缀、行 ID 为后缀），一条索引也是一个 KV（Key 以 TableID+IndexID 为前缀、索引值构造后缀），所以**同一个表或索引的数据在 Key 空间里是相邻的，会落在连续的几个 Region 上**，写入量集中在某个表/索引范围内就会形成热点 [7]。常见场景：\n\n1. **表热点：自增主键或递增 RowID**\n   - `AUTO_INCREMENT` 整数主键：主键值直接当作 RowID，顺序递增，每次 insert 都只能追加在 range 的末端；Region 分裂后依然只写最末端那一个 Region [7]。\n   - 无主键或主键非整数类型：TiDB 用隐式 `_tidb_rowid`，默认也按递增顺序分配，同样会写热点 [6][8]。\n2. **索引热点：单调递增字段或大量重复值**\n   - 索引热点与表热点类似，常见于时间顺序单调递增的字段，或插入大量重复值的场景 [1][8]；例如按 `update_time` 这类时间字段建索引，写入集中在一个很窄的索引值区间 [7]。\n3. **新建表或分区后的初始热点**：刚建表时只有一个 Region，大量写入集中在一个 Region 上 [5]。\n4. **大事务场景**：`AUTO_RANDOM` 或 `SHARD_ROW_ID_BITS` 在一个事务中分配的 ID 是连续递增的，大事务下仍可能形成热点，可用 `tidb_shard_allocate_step` 控制每次最多连续分配的 ID 数 [5]。\n\n## 二、如何确认是热点\n\n- **监控指标**：打开 TiKV-Trouble-Shooting 的 Hot Write 面板，观察 Raftstore CPU —— 如果**个别 TiKV 节点的指标明显高于其他节点**，基本可以判断是写热点（读热点看 TiKV-Details 里的 coprocessor cpu）[3]。\n- **TiDB Dashboard 流量可视化（Key Visualizer）**：横坐标是时间，纵坐标是各个表和索引，颜色越亮流量越大，可切换读/写流量 [4]。\n  - 写热点表现为**斜向上/向下的明亮斜线**，由于写入只出现在末端，Region 变多后呈阶梯状 [4]。\n  - 读热点一般是一条明亮横线（通常是有大量访问的小表）[4]。\n  - 鼠标移到亮色块上就能看到具体是哪个表或索引流量大 [4]。\n- **查 Region leader 分布**：可以通过 `INFORMATION_SCHEMA.TIKV_REGION_STATUS` 与 `TIKV_REGION_PEERS` 按表统计各 `STORE_ID` 上的 leader 数量，看是否集中在少数 TiKV 上 [6]。\n- **注意两种情况**：排查前先确认性能问题确实由热点导致（可能是多因素叠加）[3]；也可能出现\"PD 统计看不到热点，但 TiKV 某些节点负载明显偏高\"，因为 PD 主要按流量维度统计，某些高 QPS 点查场景统计不敏感 [5]。\n\n## 三、处理方法\n\n**1. 表热点**\n\n| 场景 | 手段 | 说明 |\n|---|---|---|\n| 整数主键 + `AUTO_INCREMENT`，主键无需连续递增 | `AUTO_RANDOM` | 把 `AUTO_INCREMENT` 改成 `AUTO_RANDOM`，主键随机分布打散写入；注意主键不再自增，可用 `LAST_INSERT_ID()` 取上次分配值 [6] |\n| 无主键 / 非聚簇主键（依赖 `_tidb_rowid`） | `SHARD_ROW_ID_BITS` | RowID 打散写入多个 Region；`SHARD_ROW_ID_BITS = 4` 表示 16 个分片，可动态修改但只对新写入生效；**聚簇索引表不能用** [4][7] |\n| 建表后希望立刻就分散 | `SHARD_ROW_ID_BITS` + `PRE_SPLIT_REGIONS` | 预切分 `2^(PRE_SPLIT_REGIONS)` 个 Region，且 `PRE_SPLIT_REGIONS` 必须 ≤ `SHARD_ROW_ID_BITS`；大批量写入前建议设 `tidb_scatter_region=global`，等切分打散完成再写，否则会影响写入性能 [2][5] |\n| 分区表的新 Range 分区热点 | 同上 + 表属性控制 Region 合并 | 非聚簇分区表配 `SHARD_ROW_ID_BITS` 和 `PRE_SPLIT_REGIONS` 可自动预切分 Region，运维开销低，代价是点查需回表 [8]（分区表最佳实践）/ [1]（表属性控制 Region 合并） |\n\n注意：整数主键 + `AUTO_INCREMENT` 且用了 `SHARD_ROW_ID_BITS` 的情形下，因为 TiDB 直接用主键行值作为 `_tidb_rowid`，**无法用 `SHARD_ROW_ID_BITS` 消除热点，需要改用 `AUTO_RANDOM`** [4][5]。\n\n**2. 索引热点**\n- 二级**唯一**索引（整型列）上单调递增/递减导致的热点，可用 `TIDB_SHARD()` 建 SHARD INDEX，例如 `UNIQUE KEY uk((tidb_shard(a)), a)`，由 `tidb_shard(a)` 前缀打散热点 [1]。限制：非等值查询、`GROUP BY`/`ORDER BY`/`ON`/`WHERE` 子查询等用不上该索引，且不走 FastPlan、不能用执行计划缓存；业务若对打散后的数据做范围查询可能性能回退，需验证后再用 [1]（新功能）/ [2]。\n- 也可以对索引预先切分 Region（参考 Split Region 文档）来避免索引热点 [6][7]。\n\n**3. PD 侧的热点调度**\n- PD 能看到不少 hot Region 但调度跟不上：调大 `hot-region-schedule-limit`，减少其他调度器的配额，并可调小 `hot-region-cache-hits-threshold` [5]。\n- 单个 Region 形成热点（如频繁 scan 一个小表）：这种单 Region 热点目前无法靠打散消除，需确认后手动加 `split-region` 调度把 Region 拆开 [5]。\n- PD 统计不到但 TiKV 负载不均：从业务确认热点表，加 `scatter-range-scheduler` 让该表所有 Region 均匀分布（TiDB 的 HTTP API 提供了简化接口）[5]。\n- 读热点还可以考虑 Follower Read [4]，小表读热点可参考 Coprocessor Cache、Load Base Split、缓存表等特性 [6]。\n\n**4. 方案选型参考**（迁移/主库写入场景）：业务强依赖主键连续时，可用「非聚簇索引 + `SHARD_ROW_ID_BITS` + SEQUENCE 做主键列」，既能避免写入热点又能保证主键连续，代价是写入吞吐和主键查询性能下降；「聚簇索引 + `AUTO_RANDOM`」则兼顾避免写热点和保留聚簇索引收益 [7]。\n\n> 建议先通过 Hot Write 面板和 Dashboard 流量可视化把热点定位到具体的表/索引 [3][4]，再按上述对应场景选择打散手段，改完后用同样的监控验证效果（文档中就是用打散前后的流量图对比确认的 [6][8]）。",
+      "llm_logs": [
+        {
+          "node": "llm",
+          "prompt_tokens": 1559,
+          "completion_tokens": 116,
+          "cache_hit_tokens": 1408,
+          "duration_ms": 936
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 5055,
+          "completion_tokens": 170,
+          "cache_hit_tokens": 1664,
+          "duration_ms": 1272
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 10032,
+          "completion_tokens": 171,
+          "cache_hit_tokens": 5120,
+          "duration_ms": 1718
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 15640,
+          "completion_tokens": 2289,
+          "cache_hit_tokens": 10112,
+          "duration_ms": 12503
+        }
+      ],
+      "n_tools": 6,
+      "hits": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ]
+    },
+    {
+      "id": "wide-04",
+      "agent": "research",
+      "question": "TiDB 出现写入热点通常是什么原因？怎样确认是热点问题、又该怎么处理？",
+      "n_points": 7,
+      "latency_ms": 38354,
+      "answer": "## 一、什么是热点\n\n热点指 TiKV 的读写负载集中于某一个或几个 Region 或节点的现象，此时对应 TiKV 实例的性能成为整个业务的瓶颈 [6]，表现为大量流量都在读写一小块数据 [4]。\n\n## 二、写入热点的常见原因\n\n**1. 表数据热点（RowID 单调递增）**\n\nTiDB 中同一张表的数据在以 TableID 开头的 range 内按 RowID 顺序排列，插入时如果 RowID 递增，新行只能在 range 末端追加；Region 分裂后仍然只能在末端追加，最终 `INSERT` 永远落在同一个 Region 上，形成热点 [7]。\n\n- 整数型主键 + `AUTO_INCREMENT`：TiDB 直接用主键值当 RowID，行 ID 顺序递增，大量 insert 就形成写入热点 [7]。\n- 主键不是整数类型或表没有主键：TiDB 会使用隐式自增 `_tidb_rowid`，同样顺序递增，一样会遇到写入热点 [3][7]。\n\n**2. 索引热点**\n\n索引热点的成因与表热点类似，常见于**时间顺序单调递增的字段**（如 update_time），或者**插入大量重复值**的场景 [3]。从编码角度看，一条索引映射为以 `TableID+IndexID` 为前缀、索引值为后缀的 KV，所以连续的索引值也落在相邻 Region 上 [2]。\n\n**3. 新建表 / 新分区只有单个 Region 的“预热阶段”**\n\n新建表或新建分区最初只有单个 Region 位于某个 TiKV 节点，所有写入都定向到这个 Region，直到它拆分并重新分布；如果初始写入流量很高，TiKV 可能没有足够资源（CPU/IO）及时拆分和打散 Region，写入就长时间集中在同一节点，甚至触发流控，导致 QPS 骤降、延迟上升、CPU 升高 [1]。建表或分区后先分裂再打散，产生的又是空 Region，如果距离真正写入有时间间隔，这些 Region 可能被合并回去，热点又会出现 [3]。\n\n需要注意：从只写一个 Region 到 PD 自动调度均衡，在多数场景下是正常的 Region 预热过程；但对**高并发批量密集写入**场景，应当主动避免这个阶段 [2]。\n\n## 三、怎么确认是热点问题\n\n排查前先明确：性能问题不一定是热点造成的，也可能有多个因素共同作用 [4]。\n\n**1. 看监控快速判定**\n\n- 判断写热点：打开监控面板 **TiKV-Trouble-Shooting 中的 Hot Write 面板**，观察 **Raftstore CPU** 是否存在个别 TiKV 节点指标明显高于其他节点的现象 [4]。\n- 判断读热点：打开 **TiKV-Details 中的 Thread_CPU**，看 coprocessor cpu 有没有某个 TiKV 特别高 [4]。\n\n**2. 用 Dashboard 定位到表或索引级别**\n\nDashboard 的流量可视化功能可把排查范围缩小到表级：热力图横坐标是时间、纵坐标是各表和索引，颜色越亮流量越大，可在工具栏切换读或写流量 [7]。\n\n- **写入流量图出现明亮斜线（斜向上或斜向下）**，写入只出现在末端、随 Region 数量变多呈阶梯状，说明该表构成写入热点 [7]。\n- 读热点一般表现为一条明亮的横线，通常是有大量访问的小表 [7]。\n- 鼠标移到亮色块上，即可看到具体是哪个表或索引流量大 [7]。\n\n**3. 查热点 Region 历史**\n\n可以查系统表 `INFORMATION_SCHEMA.TIDB_HOT_REGIONS_HISTORY`，按 `update_time`、`table_name`、`index_name`、`store_id` 分组统计热点 Region 的分布（例如统计某表某索引的热点 Region 分布在哪些 store 上）[8]。\n\n**4. 特殊情况：PD 看不出热点但节点负载不均**\n\nPD 目前统计热点的维度比较单一，仅针对流量分析，某些场景下定位不准。例如部分 Region 有大量点查请求，流量上不显著，但高 QPS 让关键模块达到瓶颈；这时可能从 PD 统计看没有热点，但 TiKV Metrics 显示部分节点负载明显高于其他节点 [2]。\n\n**5. 慢写入时的辅助指标**\n\n分析慢写入时，可看 `tikv_scheduler_latch_wait_duration_seconds_sum{type=\"acquire_pessimistic_lock\"} by (instance)`：如果该指标在某些特定 TiKV 实例很高，则热点区域可能存在冲突；如果所有实例都高，则可能是业务本身存在冲突 [8]。\n\n## 四、怎么处理\n\n### 1. 从源头打散：改主键生成方式\n\n**AUTO_RANDOM（推荐用于整数自增主键）**\n\n用 `AUTO_RANDOM` 替换 `AUTO_INCREMENT`，由 TiDB 生成随机分布、空间耗尽前不重复的主键，达到离散写入、打散热点的目的；适用于主键只需保证唯一、不含业务意义的场景 [1]。注意：此时主键不再自增，可用 `LAST_INSERT_ID()` 获取上次分配的主键值 [1]。\n\n```sql\nCREATE TABLE t (a BIGINT PRIMARY KEY AUTO_RANDOM, b varchar(255));\n```\n\n**SHARD_ROW_ID_BITS（用于非聚簇主键表或无主键表）**\n\n对于非聚簇索引主键或没有主键的表，可设置 `SHARD_ROW_ID_BITS` 把 RowID 打散写入多个 Region [3]。`4` 表示 16 个分片、`6` 表示 64 个分片，该值可动态修改，但每次修改只对新写入数据生效 [3]。\n\n```sql\nCREATE TABLE t (c int) SHARD_ROW_ID_BITS = 4;\nALTER TABLE t SHARD_ROW_ID_BITS = 4;\n```\n\n限制：**聚簇主键表不能用** `SHARD_ROW_ID_BITS` [3]；整数主键 + `AUTO_INCREMENT` 也无法靠它消除热点，需改用 `AUTO_RANDOM` [4]。另外要留意，打散可能带来读放大，需自行取舍 [4]。\n\n### 2. 建表时就预分裂 + 打散（避免“新建表只有一个 Region”）\n\n用 `SHARD_ROW_ID_BITS` 或 `AUTO_RANDOM` 配合 `PRE_SPLIT_REGIONS`，建表后即预切分 Region，数量为 `2^(PRE_SPLIT_REGIONS)`，且 `PRE_SPLIT_REGIONS` 的值必须小于或等于 `SHARD_ROW_ID_BITS` / `AUTO_RANDOM` 的值 [1]。\n\n```sql\nCREATE TABLE t (a int, b int) SHARD_ROW_ID_BITS = 4 PRE_SPLIT_REGIONS = 3;\n```\n\n配套要设 `tidb_scatter_region`：如果建表后有大批量写入，应设为 `global`，让 TiDB 根据整个集群的数据分布来打散新建表的 Region；否则未打散完就开始写入对性能影响较大 [2]。代价是建表需等待打散完成，建表语句耗时会明显延长（可能数倍）[3]。\n\n也可以对已有表手动切分打散，语法 2 种：`SPLIT TABLE ... BETWEEN ... REGIONS n`（均匀切分）和 `SPLIT TABLE ... BY (value_list)`（不均匀切分，适用于数据分布不均），返回结果里的 `SCATTER_FINISH_RATIO` 表示打散完成比率 [4][6]。相关会话变量 `tidb_wait_split_region_finish`、`tidb_wait_split_region_timeout`（默认 300 秒）会影响其行为 [6]。\n\n### 3. 索引热点：SHARD INDEX\n\n自 v6.0.0 起可用 `tidb_shard` 函数创建 SHARD INDEX 打散热点索引，目前**只能打散二级唯一索引**的热点，适用于高吞吐写入、点查询、批量点查询场景 [2]。用法是建表达式索引：\n\n```sql\nCREATE TABLE test(id INT PRIMARY KEY CLUSTERED, a INT, b INT, UNIQUE KEY uk((tidb_shard(a)), a));\n```\n\n限制较多 [1]：仅支持整型字段的唯一索引；非等值查询无法使用索引；`GROUP BY`、`ORDER BY`、`ON` 子句、`WHERE` 子查询都无法使用 SHARD INDEX；无法走 FastPlan、无法使用执行计划缓存。另外如果业务中要对打散后的数据做范围查询，可能造成性能回退，需验证后使用 [2]。\n\n### 4. 防止分裂出的 Region 被合并\n\n针对新建表或分区的写入热点（先分裂打散、但距写入有时间间隔导致空 Region 被合并），或只读场景下周期性读热点，可以为表或分区添加表属性 `merge_option`，设置为 `deny` 来解决 [3]。\n\n### 5. 大事务导致的连续 ID 热点\n\n系统变量 `tidb_shard_allocate_step` 控制 `AUTO_RANDOM` 或 `SHARD_ROW_ID_BITS` 属性列分配的最大连续 ID 数，可用来解决大事务场景下的热点问题 [7]。\n\n### 6. PD 侧调度调优\n\n如果 PD 能看到不少 hot Region 但调度跟不上，解决方法是 [2]：\n\n- 调大 `hot-region-schedule-limit`（该配置控制同时进行的 hot Region 调度任务数，默认 4 [6]），并减少其他调度器的 limit 配额，加快热点调度；\n- 调小 `hot-region-cache-hits-threshold`（识别热点 Region 所需的分钟数/阈值 [4][7]），让 PD 更快响应流量变化。\n\n注意这两个值不宜调得过大，否则可能影响系统性能，通常保持默认，需调整时根据实际情况反复尝试 [4]。\n\n如果是**单一 Region 形成热点**（例如大量请求频繁 scan 一个小表），由于单 Region 热点现阶段无法用打散手段消除，需要确认热点 Region 后手动添加 `split-region` 调度将其拆开 [2]。\n\n如果是“PD 看不到热点但节点负载不均”的情况，先从业务层面确定形成热点的表，再添加 `scatter-range-scheduler` 调度器让该表所有 Region 均匀分布 [2]。\n\n### 7. 分区表场景的额外注意\n\n使用基于时间的列作为分区键时，流量转移到新分区可能产生写热点：新分区最初只有单个 Region，写入全落在其上，可能触发 TiKV 流控导致 QPS 急剧下降 [1]。此类场景可结合上面的预分裂打散方式处理。\n\n---\n\n**实践建议小结**：优先确认是否真是热点（Hot Write 面板 Raftstore CPU + Dashboard 流量可视化的明亮斜线），再判断是表热点（自增主键/隐式 RowID）还是索引热点（时间递增字段）；表热点优先改 `AUTO_RANDOM`，无主键表用 `SHARD_ROW_ID_BITS` 并配合 `PRE_SPLIT_REGIONS` + `tidb_scatter_region=global`，索引热点用 `tidb_shard` SHARD INDEX，同时留意调度侧的 `hot-region-schedule-limit` 是否跟不上。\n\n更多细节可参考官方《[TiDB 热点问题处理](https://docs.pingcap.com/zh/tidb/stable/troubleshoot-hot-spot-issues)》和《[TiDB 高并发写入场景最佳实践](https://docs.pingcap.com/zh/tidb/stable/high-concurrency-best-practices)》两份文档。",
+      "llm_logs": [
+        {
+          "node": "planner",
+          "prompt_tokens": 519,
+          "completion_tokens": 118,
+          "cache_hit_tokens": 384,
+          "duration_ms": 1229
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 1559,
+          "completion_tokens": 127,
+          "cache_hit_tokens": 1408,
+          "duration_ms": 1017
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 5011,
+          "completion_tokens": 194,
+          "cache_hit_tokens": 1664,
+          "duration_ms": 1352
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 9964,
+          "completion_tokens": 184,
+          "cache_hit_tokens": 5120,
+          "duration_ms": 1431
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 14374,
+          "completion_tokens": 161,
+          "cache_hit_tokens": 10112,
+          "duration_ms": 1313
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 17278,
+          "completion_tokens": 3034,
+          "cache_hit_tokens": 14464,
+          "duration_ms": 25766
+        }
+      ],
+      "n_tools": 7,
+      "route": "single",
+      "sub_questions": [
+        "TiDB 出现写入热点通常是什么原因？怎样确认是热点问题、又该怎么处理？"
+      ],
+      "hits": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ]
+    },
+    {
+      "id": "wide-05",
+      "agent": "single",
+      "question": "TiDB 上有 SQL 变慢了，应该怎样定位和分析慢查询？",
+      "n_points": 8,
+      "latency_ms": 23501,
+      "answer": "## 总体思路\n\nTiDB 官方文档把处理慢查询分为两步[1][2]：\n\n1. **从大量查询中定位出哪一类查询比较慢** —— 用慢日志、statement summary、TiDB Dashboard、Top SQL\n2. **分析这类慢查询的原因** —— 推荐顺序是：定位查询瓶颈 → 分析系统性问题 → 分析优化器问题[2]\n\n原因上先归为两大类[2]：\n\n- **优化器问题**：选错索引、选错 Join 类型或顺序\n- **系统性问题**：其他都归此类，如某个 TiKV 实例忙、Region 信息过期\n\n注意两者会互相伪装：优化器该用索引却全表扫，可能造成某些 KV 实例 CPU 飙高，表面是系统性问题、本质是优化器问题[2]。\n\n## 第一步：定位是哪类 SQL 慢\n\n**慢日志**（最常用的入口）\n- 执行时间超过 `tidb_slow_log_threshold`（默认 300ms）的语句会写入 `slow-query-file`（默认 `tidb-slow.log`），默认开启，可用 `tidb_enable_slow_log` 开关[3]\n- 推荐直接在 TiDB Dashboard 中查看和分析慢日志[1][2]\n\n**用 SQL 查慢日志：`INFORMATION_SCHEMA.SLOW_QUERY` / `CLUSTER_SLOW_QUERY`**\n- 列名与慢日志字段一一对应；`CLUSTER_SLOW_QUERY`（4.0 引入）多一列 `INSTANCE`，可查所有 TiDB 节点，且计算会下推到各节点执行[2]\n- 指定 `TIME` 范围可查已 rotate 的历史慢日志文件；不指定则只解析当前正在写的文件[2]；要解析别的文件可设会话变量 `tidb_slow_query_file`[2]\n- 常用查询示例：\n  - 按指纹（`digest`）找同类慢查询：`select query, query_time from information_schema.slow_query where digest = \"...\"`[2]\n  - 找**执行计划发生变化**的慢查询（统计信息过时导致）：`select count(distinct plan_digest) as count, digest, min(query) from cluster_slow_query group by digest having count > 1`[5]\n  - 找统计信息为 pseudo（缺失/不健康）的慢 SQL：`... where is_internal = false and stats like '%pseudo%'`[2]\n\n**Statement Summary 表**（按 SQL 指纹聚合的统计）\n- 4.0.0-rc.1 起在 `information_schema` 提供 `statements_summary`、`statements_summary_history`、`cluster_statements_summary`、`cluster_statements_summary_history`[2]，按资源组 + SQL digest + plan digest 分组统计平均/最大延迟、扫描行数、全表扫描次数等[2]\n- 例如某段时间 QPS 下降，可找出当时总耗时最高的 SQL：`select sum_latency, avg_latency, exec_count, query_sample_text from information_schema.statements_summary_history where summary_begin_time='...' order by sum_latency desc limit 3`[1]\n\n**Top SQL**\n- 适合：个别 TiDB/TiKV 节点 CPU 高时快速定位是哪类 SQL；集群整体变慢时找出当前最耗资源的 SQL 或对比负载变化前后的查询差异；按 Table/DB/Region 聚合看 TiKV 侧消耗[3]\n- 不适合：锁冲突、事务语义错误等非资源消耗导致的问题[3]\n\n**用 `pt-query-digest` 分析慢日志时的判断要点**：真正造成集群压力的是 `process_time` 大的语句；`wait_time` 很大但 `process_time` 很小通常不是问题语句，只是被问题语句阻塞、在队列里等[1]。\n\n## 第二步：分析原因\n\n**先定位瓶颈点**（耗时集中在哪个模块、哪个阶段）[1]：\n- 慢日志：记录从解析到返回几乎所有阶段的耗时，较全面\n- `EXPLAIN ANALYZE`：拿到实际执行中每个算子的耗时，更细\n- 4.0.3 之后慢日志的 `Plan` 字段已包含 `explain analyze` 结果，耗时信息都能在慢日志中找到[1]\n\n**系统性问题的常见线索**：\n\n| 现象 | 判断依据 |\n|---|---|\n| TiKV 处理慢 | 慢日志中 `Num_cop_tasks`、`Cop_process`、`Cop_wait`，例如 `Query_time` 180ms 而最大 cop-task 耗时 171ms，说明瓶颈在 TiKV 侧[1] |\n| 某个 TiKV 实例忙 | `Cop_wait` 中 `Max_time`/`Max_Addr` 明显偏高（如某地址等 110ms），可结合当时 CPU 监控[1] |\n| 过期 MVCC 版本/旧 key 过多 | `Total_keys` 与 `Processed_keys` 相差较大[1] |\n| TiDB 侧并发太低 | 瓶颈在有并发的算子上，可通过 hint 调整并发度[1] |\n| 子查询提前执行等其他阶段慢 | 慢日志 `Rewrite_time`、`Preproc_subqueries`、`Preproc_subqueries_time`[1] |\n\n**优化器问题的排查**：\n- 对比 `EXPLAIN ANALYZE` 中估算 `count`/`estRows` 与实际执行 `rows` 的差距：如果在 `TableScan`/`IndexScan` 行差距很大，很可能是统计信息问题；如果在其他行差距大，也可能是非统计信息问题[2]\n- 若 `explain analyze` 太慢（例如含 join 的 `select count(*)`），可对 `TableScan`/`IndexScan` 上的条件做 `select count(*)`，再和 `explain` 的行数估算对比[2]\n- 典型优化器问题：索引选择错误、Join 顺序错误、表达式未下推[3]\n- 缓解手段：v3.0 及以上可用 `SQL Binding` 固定执行计划；确认统计信息问题后先 dump 保留现场，若 `show stats_meta` 中 modify count/row count 偏大（例如 >0.3）可先 `analyze table` 恢复，并检查 `tidb_auto_analyze_ratio`、`tidb_auto_analyze_start_time`/`end_time` 配置[2]\n\n## 版本提示\n\n- `CLUSTER_SLOW_QUERY` 自 4.0 引入[2]；慢日志支持查询任意时间段（含已 rotate 文件）也是 4.0 的能力[2]\n- 慢日志 `Plan` 字段包含 `explain analyze` 结果自 4.0.3 起[1]\n- 7.1.0 起慢日志 `Stats` 字段增加了统计信息详情，`EXPLAIN` 的 `operator info` 也带部分统计信息，`PLAN REPLAYER` 输出增加 `debug_trace.json`，便于解释执行计划为何被选中[1]\n\n实操建议的起手式：先看 TiDB Dashboard 的慢查询 / Top SQL 定位具体 SQL，再拿这条 SQL 从慢日志（或 `CLUSTER_SLOW_QUERY`）里看各阶段耗时和 `Cop_process`/`Cop_wait`，最后用 `EXPLAIN ANALYZE` 判断执行计划是否合理。",
+      "llm_logs": [
+        {
+          "node": "llm",
+          "prompt_tokens": 1555,
+          "completion_tokens": 107,
+          "cache_hit_tokens": 1408,
+          "duration_ms": 721
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 5631,
+          "completion_tokens": 190,
+          "cache_hit_tokens": 1536,
+          "duration_ms": 2033
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 10386,
+          "completion_tokens": 2145,
+          "cache_hit_tokens": 5760,
+          "duration_ms": 18100
+        }
+      ],
+      "n_tools": 4,
+      "hits": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        8
+      ]
+    },
+    {
+      "id": "wide-05",
+      "agent": "research",
+      "question": "TiDB 上有 SQL 变慢了，应该怎样定位和分析慢查询？",
+      "n_points": 8,
+      "latency_ms": 26337,
+      "answer": "TiDB 官方文档里对这个问题有一整套方法论，我按“先定位哪类 SQL 慢 → 再定瓶颈在哪 → 再分优化器/系统性问题”的顺序整理如下。\n\n## 第一步：从大量 SQL 里定位出慢的那一类\n\n官方文档把处理慢查询分为两步：先从大量查询中定位出哪一类比较慢，再分析原因；第一步可以用慢日志、statement summary，推荐直接用 TiDB Dashboard（它整合了这两个功能）[1]。\n\n常用手段：\n\n| 手段 | 说明 |\n|---|---|\n| 慢查询日志 | 执行时间超过 `tidb_slow_log_threshold`（默认 **300ms**）的语句写入 `tidb-slow.log`，默认开启，可用 `tidb_enable_slow_log` 开关 [4] |\n| `information_schema.SLOW_QUERY` / `CLUSTER_SLOW_QUERY` | 以内存表方式查询慢日志，4.0 起支持指定 `TIME` 范围查询已 rotate 的日志；`CLUSTER_SLOW_QUERY` 多一列 `INSTANCE`，可看全集群各 TiDB 节点 [2][7] |\n| `ADMIN SHOW SLOW recent N` / `TOP [internal\\|all] N` | SQL 方式查看最近 N 条 / 最慢的 N 条慢查询 [3] |\n| TiDB Dashboard 慢查询页 | 检索、查看集群所有慢查询；关闭慢日志后该功能不可用 [2] |\n| Statement Summary 表 | `statements_summary` 按资源组 + SQL digest + plan digest 聚合，字段含 `AVG_LATENCY`、`MAX_LATENCY`、扫描行数、全表扫描次数等；`statements_summary_history` 看历史时间段，`cluster_*` 看全集群 [4][2][5] |\n| Top SQL（Dashboard） | 看某 TiDB/TiKV 节点一段时间内 **CPU / 网络 / 逻辑 IO** 消耗最高的 SQL，默认关闭，最多保留 30 天；v8.4.0 起 `statements_summary` 也增加了 `AVG_TIDB_CPU_TIME`/`AVG_TIKV_CPU_TIME`，慢日志增加 `Tidb_cpu_time`/`Tikv_cpu_time` [1][2][6] |\n| expensive query 日志 | 语句**执行中**超过 `tidb_expensive_query_time_threshold`（默认 60s）或内存超过 `tidb_mem_quota_query`（默认 1GB）就写入 `tidb.log`，与慢日志的区别是它不等语句执行完就打印 [3] |\n\n一个实用技巧：用 Grafana 定位到出现慢查询的 tidb-server 和时间点，再去对应节点日志里找 SQL；或者用 `digest` 把 Top N 的慢 SQL 反向搜索出所有同类慢查询 [8][6]。\n\n再提醒一点：**不是所有慢 SQL 都是问题语句**。会造成集群整体压力增大的是 `process_time` 很大的语句；`wait_time` 很大但 `process_time` 很小的，通常是被问题语句阻塞、在队列里等待造成的，不是元凶 [5]。\n\n## 第二步：定位瓶颈——慢在哪个模块、哪个阶段\n\n耗时信息有两个主要来源，侧重点不同 [4]：\n\n- **慢日志**：记录 SQL 从解析到返回几乎所有阶段的耗时，比较全面；\n- **`explain analyze`**：拿到每个算子的实际执行耗时，划分更细。\n\n4.0.3 之后，慢日志的 `Plan` 字段也包含 `explain analyze` 的结果，所以 SQL 的全部耗时信息都能在慢日志里找到 [4]。\n\n慢日志里值得看的字段（时间单位都是**秒**）[2][3][4]：\n\n- 阶段耗时：`Parse_time`、`Compile_time`、`Optimize_time`、`Rewrite_time`、`Wait_TS`\n- 汇总耗时：`Query_time`、`KV_total`、`PD_total`、`Backoff_total`、`Write_sql_response_total`、`Result_rows`\n- 事务相关：`Prewrite_time`、`Commit_time`、`Local_latch_wait_time`、`Resolve_lock_time`、`Exec_retry_count/Exec_retry_time`\n- 资源：`Mem_max`、`Disk_max`；4.0+ 还有 `Stats`（看统计信息是否 `pseudo`）和 `Plan_from_cache`/`Plan_from_binding`\n\n判断 **TiKV 慢还是 TiDB 慢** [1][5][8]：\n\n- `Process_time`：SQL 在 TiKV 的处理时间之和（并行下发，可能超过 `Query_time`）；\n- `Wait_time`：在 TiKV 的等待时间之和（Coprocessor 线程数有限，请求会排队）；\n- `Cop_proc_avg/max/addr`、`Cop_wait_avg/max`：看单个 cop-task 的耗时和**具体是哪个 IP 慢**，例如 `Cop_wait ... Max_time: 110ms Max_Addr: 10.6.131.78` 说明当时那台 TiKV 实例忙，可结合当时 CPU 监控交叉验证；\n- `explain analyze` 里看 `cop[tikv]` 算子的耗时占比——如果 TiDB 侧算子耗时减去 TiKV 耗时后占比很小，瓶颈就在 TiKV；\n- `Total_keys` 与 `Process_keys` 相差很大 → 旧版本 MVCC 太多（GC 保留时间长或过期 MVCC 累积），影响扫描速度。\n\n其他容易忽略的瓶颈：执行过程中因内存限制**产生落盘**（执行计划和慢日志里都能看到 memory/disk 列）、有并发的算子**并发度太低**（可调并发或加 hint）、**非关联子查询被提前执行**（`explain analyze` 里看不到那部分耗时）[7][3][6]。\n\n## 第三步：归因——优化器问题 vs 系统性问题\n\n文档把慢查询归为两大类 [1]：\n\n- **优化器问题**：选错索引、选错 Join 类型或顺序；文档直接点名三类典型问题：索引选择错误、Join 顺序错误、表达式未下推；\n- **系统性问题**：某个 TiKV 实例忙、Region 信息过期等。\n\n注意二者会互相表现：优化器本该走索引却走了全表扫，会吃掉大量资源，导致某些 KV 实例 CPU 飙高，表面看是系统性问题，本质是优化器问题 [1]。所以推荐顺序是：先定位瓶颈 → 再分析系统性问题 → 最后分析优化器问题 [1]。\n\n**判断执行计划是否合理**的做法 [4][5][6]：\n\n1. `explain analyze <SQL>`，对比 `estRows` 与 `actRows`（旧版本为 count 与 execution info 中 rows）。如果在 `TableScan`/`IndexScan` 上差距很大，**很大可能是统计信息出问题**；如果差距出在其他算子行上，则可能是非统计信息问题。\n2. 如果 `explain analyze` 因为 join 太重跑太久，可以只对 `TableScan`/`IndexScan` 上的条件下推部分做 `select count(*)`，和 `explain` 的预估行数对比来判断统计信息问题。\n3. `EXPLAIN` 的 `operator info` 里出现 `stats:pseudo`，就说明预估行数不可靠（统计信息不健康），需要 `ANALYZE TABLE t` 或等后台自动更新。\n4. 执行计划突然变了也可以直接对比慢日志中输出的 `Plan` 字段。\n\n**缓解手段** [3]：v3.0 及以上可用 SQL Bind 固定执行计划；确定是统计信息导致时，先 dump 统计信息保留现场，再 `ANALYZE TABLE` 恢复；若配了 auto analyze，检查 `tidb_auto_analyze_ratio` 是否过大（如 > 0.3）以及当前时间是否在 `tidb_auto_analyze_start_time`~`tidb_auto_analyze_end_time` 范围内。\n\n## 一个建议的排查顺序（速查版）\n\n1. 用 Dashboard 慢查询页 / Top SQL / `statements_summary` 找出耗时或资源占比最高的 digest；\n2. 取一条样本，看慢日志字段判断慢在 TiDB 还是 TiKV（`Process_time`、`Cop_wait_max`、`KV_total`、`Backoff_total`、`Backoff`、`Mem_max`、`Stats`）；\n3. 若在 TiKV：看 `Cop_wait_max` 的 `Max_Addr` 是否某实例忙，查 `Process_keys`/`Total_keys` 是否 MVCC 多，看 GC 与监控；\n4. 若在 TiDB：跑 `explain analyze`，比对 `estRows`/`actRows`、看是否落盘、并发度、是否有算子耗时异常；\n5. 计划不合理 → 检查统计信息（`stats:pseudo`、`show stats_meta` 的 modify count/row count），必要时 `ANALYZE TABLE`，或用 SQL Binding / hint 固定执行计划；\n6. 仍无法解释的，按问题导图上报 bug。\n\n官方还有一张 [TiDB 集群问题导图](https://docs.pingcap.com/zh/tidb/stable/tidb-troubleshooting-map)，其中「3.5 慢查询问题」直接指向慢查询日志和《分析慢查询》两篇文档 [7]。",
+      "llm_logs": [
+        {
+          "node": "planner",
+          "prompt_tokens": 515,
+          "completion_tokens": 117,
+          "cache_hit_tokens": 256,
+          "duration_ms": 1234
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 1555,
+          "completion_tokens": 101,
+          "cache_hit_tokens": 1408,
+          "duration_ms": 1080
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 5334,
+          "completion_tokens": 133,
+          "cache_hit_tokens": 1536,
+          "duration_ms": 1065
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 10018,
+          "completion_tokens": 173,
+          "cache_hit_tokens": 5376,
+          "duration_ms": 1430
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 14397,
+          "completion_tokens": 110,
+          "cache_hit_tokens": 10112,
+          "duration_ms": 1074
+        },
+        {
+          "node": "llm",
+          "prompt_tokens": 16746,
+          "completion_tokens": 3037,
+          "cache_hit_tokens": 14464,
+          "duration_ms": 15496
+        }
+      ],
+      "n_tools": 7,
+      "route": "single",
+      "sub_questions": [
+        "TiDB 上有 SQL 变慢了，应该怎样定位和分析慢查询？"
+      ],
+      "hits": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        8
+      ]
+    }
+  ]
+}
