@@ -1,0 +1,936 @@
+[
+  {
+    "id": "v2-0473",
+    "type": "multi",
+    "question": "使用 CHANGE COLUMN 修改表列定义时，TiDB 从哪些版本开始会在新索引对用户可见前自动执行统计信息收集？CHANGE COLUMN 的基本语法是什么？",
+    "sub_questions": [
+      "使用 CHANGE COLUMN 修改表列定义时，TiDB 从哪些版本开始会在新索引对用户可见前自动执行统计信息收集？",
+      "TiDB 中 CHANGE COLUMN 修改表列定义的基本语法是什么？"
+    ],
+    "ms": 2858,
+    "cost": 0.00025859999999999994
+  },
+  {
+    "id": "v2-0475",
+    "type": "multi",
+    "question": "在 TiDB 集群中启用 TTL 时，TiKV 的 enable-ttl 配置有哪些限制？TTL 的过期数据又是怎样被清理的？",
+    "sub_questions": [
+      "在 TiDB 集群中启用 TTL 时，TiKV 的 enable-ttl 配置有哪些限制？",
+      "TiDB 的 TTL 机制如何清理过期数据？"
+    ],
+    "ms": 2767,
+    "cost": 0.00028169999999999996
+  },
+  {
+    "id": "v2-0478",
+    "type": "multi",
+    "question": "排查 Stale Read 与 safe-ts 相关问题时，可以用 TiKV Control 的哪个子命令查看 Region 的哪些状态？其中 resolved_ts 与 safe-ts 应满足什么关系？",
+    "sub_questions": [
+      "排查 Stale Read 与 safe-ts 相关问题时，可以用 TiKV Control（tikv-ctl）的哪个子命令查看 Region 的哪些状态信息？",
+      "在 TiDB/TiKV 中，Region 的 resolved_ts 与 safe-ts 之间应满足什么关系？"
+    ],
+    "ms": 2767,
+    "cost": 0.00025979999999999997
+  },
+  {
+    "id": "v2-0484",
+    "type": "multi",
+    "question": "在单区域双 AZ 部署的 TiDB 中，如果主 AZ 故障导致丢失大多数 Voter 副本，数据该如何恢复？若需要厂商协助，应通过什么支持渠道？",
+    "sub_questions": [
+      "在单区域双 AZ 部署的 TiDB 集群中，当主 AZ 故障导致丢失大多数 Voter 副本时，应如何恢复数据？",
+      "需要厂商协助处理 TiDB 故障或数据恢复时，应通过哪些官方支持渠道提交请求或获取帮助？"
+    ],
+    "ms": 3836,
+    "cost": 0.0003825
+  },
+  {
+    "id": "v2-0486",
+    "type": "multi",
+    "question": "在 TiDB 中查看表的外键定义和约束元信息时，SHOW CREATE TABLE 能显示什么？另外 TABLE_CONSTRAINTS 表能提供哪些约束相关字段？",
+    "sub_questions": [
+      "在 TiDB 中查看表的外键定义和约束元信息时，SHOW CREATE TABLE 能显示哪些内容？",
+      "在 TiDB 中，TABLE_CONSTRAINTS 表能提供哪些与外键约束相关的字段？"
+    ],
+    "ms": 2527,
+    "cost": 0.00023459999999999996
+  },
+  {
+    "id": "v2-0488",
+    "type": "multi",
+    "question": "用 Auto Embedding 把文本转成向量后，如何直接用纯文本做相似度查询？这些向量距离函数目前在哪些 TiDB 部署形态和版本可用？",
+    "sub_questions": [
+      "在 TiDB 中使用 Auto Embedding 把文本转换为向量后，如何直接用纯文本进行向量相似度查询？",
+      "TiDB 的向量距离函数目前支持哪些部署形态（如 TiDB Cloud、TiDB Self-Managed 等）以及哪些版本？"
+    ],
+    "ms": 3812,
+    "cost": 0.0003546
+  },
+  {
+    "id": "v2-0490",
+    "type": "multi",
+    "question": "在 TiDB v7.0.0 中，想从 Amazon S3 或 Google Cloud Storage 把数据批量导入到表里应该用哪个语句？导入之后怎么查看任务进度？这个导入功能可以放心用在生产环境吗？",
+    "sub_questions": [
+      "在 TiDB v7.0.0 中，从 Amazon S3 或 Google Cloud Storage 把数据批量导入到表里应该使用哪个语句或导入功能？",
+      "在 TiDB v7.0.0 中，使用从 Amazon S3 或 Google Cloud Storage 批量导入数据的功能后，怎样查看导入任务的进度？",
+      "TiDB v7.0.0 中从 Amazon S3 或 Google Cloud Storage 批量导入数据的功能是否可以放心用于生产环境？"
+    ],
+    "ms": 3339,
+    "cost": 0.0003786
+  },
+  {
+    "id": "v2-0491",
+    "type": "multi",
+    "question": "TiDB 的 TIDB_CHECK_CONSTRAINTS 和 CHECK_CONSTRAINTS 都用于查看表上的 CHECK 约束，两者提供的信息有何差异？",
+    "sub_questions": [
+      "TiDB 中 TIDB_CHECK_CONSTRAINTS 系统视图有哪些字段，提供哪些关于 CHECK 约束的信息",
+      "TiDB 中 CHECK_CONSTRAINTS 系统视图有哪些字段，提供哪些关于 CHECK 约束的信息",
+      "TiDB 的 TIDB_CHECK_CONSTRAINTS 与 CHECK_CONSTRAINTS 在显示的约束范围和信息内容上有哪些差异（例如是否包含未建表的约束、是否含 TiDB 特有信息）"
+    ],
+    "ms": 4538,
+    "cost": 0.0004503
+  },
+  {
+    "id": "v2-0498",
+    "type": "multi",
+    "question": "在 TiDB 中，如何暂停正在执行的 DDL 作业并在之后恢复？恢复前怎么获取 job_id，哪些情况会失败或报错？",
+    "sub_questions": [
+      "在 TiDB 中，如何暂停正在执行的 DDL 作业，并在之后恢复该 DDL 作业？请说明具体命令和操作步骤。",
+      "在 TiDB 中，恢复已暂停的 DDL 作业之前，如何获取该 DDL 作业的 job_id？",
+      "在 TiDB 中暂停或恢复 DDL 作业时，哪些情况会导致操作失败或报错？"
+    ],
+    "ms": 3335,
+    "cost": 0.0003609
+  },
+  {
+    "id": "v2-0500",
+    "type": "multi",
+    "question": "使用 TiDB Lightning 导入大规模 CSV 数据时，CSV 文件应如何命名和放置，文件大小及内容排序、分配又有什么要求？",
+    "sub_questions": [
+      "使用 TiDB Lightning 导入大规模 CSV 数据时，CSV 文件应如何命名，以及应放置在什么目录或位置？",
+      "使用 TiDB Lightning 导入大规模 CSV 数据时，单个 CSV 文件的大小有什么要求或建议？",
+      "使用 TiDB Lightning 导入大规模 CSV 数据时，CSV 文件内容需要满足什么排序要求？",
+      "使用 TiDB Lightning 导入大规模 CSV 数据时，多个 CSV 文件之间应如何分配数据（例如按表、主键或分片划分）才能保证导入正确和高效？"
+    ],
+    "ms": 3917,
+    "cost": 0.0005036999999999999
+  },
+  {
+    "id": "v2-0509",
+    "type": "multi",
+    "question": "用 tiup br backup full 对 S3 做快照备份并采用 IAM Role 授权时，--send-credentials-to-tikv 应如何设置、为什么？快照对应的物理时间点又该如何指定？",
+    "sub_questions": [
+      "使用 tiup br backup full 对 S3 做快照备份并采用 IAM Role 授权时，--send-credentials-to-tikv 参数应设置为 true 还是 false，原因是什么？",
+      "使用 tiup br backup full 做快照备份时，如何指定快照对应的物理时间点（对应的时间点参数名称及格式是什么）？"
+    ],
+    "ms": 2202,
+    "cost": 0.0002745
+  },
+  {
+    "id": "v2-0511",
+    "type": "multi",
+    "question": "TiDB 资源管控如何同时处理用户前台请求的流控与调度，以及备份等后台任务的资源限制？",
+    "sub_questions": [
+      "TiDB 资源管控如何对用户前台请求进行流控（包括 RU 配额、限流和排队等机制）？",
+      "TiDB 资源管控如何对用户前台请求进行调度（包括资源组优先级、调度策略和资源分配方式）？",
+      "TiDB 资源管控如何限制备份等后台任务的资源使用？",
+      "TiDB 资源管控如何协调前台请求与后台任务，实现两者之间的资源隔离与整体资源分配？"
+    ],
+    "ms": 4737,
+    "cost": 0.0005409
+  },
+  {
+    "id": "v2-0512",
+    "type": "multi",
+    "question": "在 TiDB 中给 JSON 列中的字段建索引时，为什么通常要新增生成列？新增列时有哪些 MySQL 兼容性限制需要注意？",
+    "sub_questions": [
+      "在 TiDB 中，为什么通常需要先新增生成列，才能给 JSON 列中的字段建索引？",
+      "在 TiDB 中新增列（包括生成列）时，有哪些 MySQL 兼容性限制需要注意？"
+    ],
+    "ms": 2523,
+    "cost": 0.0003381
+  },
+  {
+    "id": "v2-0513",
+    "type": "multi",
+    "question": "DM 做全量迁移时为什么建议先连接上游备库备份、增量阶段再切到主库？把 DM-worker 切换到另一个 MySQL 实例又需要满足哪些条件？",
+    "sub_questions": [
+      "DM 在全量数据迁移阶段为什么建议先连接上游 MySQL 备库进行备份？",
+      "DM 在全量迁移完成、进入增量复制阶段时，为什么要把上游连接切换到主库？",
+      "将 DM-worker 切换到另一个 MySQL 实例需要满足哪些条件？"
+    ],
+    "ms": 4722,
+    "cost": 0.000464268
+  },
+  {
+    "id": "v2-0519",
+    "type": "multi",
+    "question": "用 mysql.js 连接 TiDB 前，如果本机缺环境且没有 TiDB 集群，需要安装什么，并如何创建 Starter 实例来获得连接串和密码？",
+    "sub_questions": [
+      "用 mysql.js（Node.js 的 MySQL 驱动）连接 TiDB 之前，本机需要安装哪些软件或依赖（例如 Node.js 版本、mysql2 等 npm 包）",
+      "如果本机没有 TiDB 集群，如何在 TiDB Cloud 上注册账号并创建一个免费的 Starter（Serverless/免费版）实例",
+      "TiDB Cloud 的 Starter 实例创建完成后，如何查看并复制连接信息（主机名、端口、用户名、密码）以及下载连接所需的 CA 证书（TLS）"
+    ],
+    "ms": 3421,
+    "cost": 0.000346668
+  },
+  {
+    "id": "v2-0524",
+    "type": "multi",
+    "question": "TiDB 中要开启日志脱敏，应设置哪个系统变量、设成什么值？设置全局值后，已有连接和新连接分别何时按脱敏生效？",
+    "sub_questions": [
+      "TiDB 中要开启日志脱敏功能，应设置哪个系统变量，应设成什么值？",
+      "在 TiDB 中把日志脱敏的系统变量设置为全局值后，已有连接和新建立的连接分别在什么时候开始按脱敏规则生效？"
+    ],
+    "ms": 1976,
+    "cost": 0.000234468
+  },
+  {
+    "id": "v2-0532",
+    "type": "multi",
+    "question": "TiCDC OpenAPI v1 创建同步任务时，filter_rules 参数该怎么填？它和 BR、Dumpling、TiDB Lightning 命令行里的表库过滤规则格式一样吗？",
+    "sub_questions": [
+      "TiCDC OpenAPI v1 创建同步任务时，请求体中的 filter_rules 参数字段结构、是否必填、取值示例和限制是什么？",
+      "TiCDC 的 filter_rules 使用的表库过滤规则语法是什么，支持哪些匹配模式和特殊字符转义？",
+      "BR、Dumpling、TiDB Lightning 命令行中的表库过滤参数分别叫什么，各自使用的规则语法是什么？",
+      "TiCDC filter_rules 的表库过滤规则格式与 BR、Dumpling、TiDB Lightning 命令行的表库过滤规则格式是否一致，主要差异有哪些？"
+    ],
+    "ms": 5374,
+    "cost": 0.000625968
+  },
+  {
+    "id": "v2-0536",
+    "type": "multi",
+    "question": "在 TiDB 的乐观事务中，主键或唯一约束与普通非空约束分别在什么时候检查？向非空列插入 NULL 会怎样？",
+    "sub_questions": [
+      "在 TiDB 的乐观事务中，主键约束和唯一索引的唯一性冲突分别在什么时机检查（事务执行时还是提交时）？",
+      "在 TiDB 的乐观事务中，NOT NULL 这类非空约束在什么时机检查？",
+      "在 TiDB 中向定义为 NOT NULL 的列插入 NULL 值会发生什么（报错信息与行为如何）？"
+    ],
+    "ms": 2900,
+    "cost": 0.0003657
+  },
+  {
+    "id": "v2-0558",
+    "type": "multi",
+    "question": "把多个分表合并迁移到 TiDB 前，怎样检查并处理主键或唯一索引冲突，迁移任务又该怎么拆分以降低异常影响？",
+    "sub_questions": [
+      "将多个分表合并迁移到 TiDB 的同一张表前，如何检测主键冲突？",
+      "将多个分表合并迁移到 TiDB 的同一张表前，如何检测唯一索引冲突？",
+      "在将多个分表合并迁移到 TiDB 时，检测到主键或唯一索引冲突后有哪些处理方式？",
+      "将多个分表合并迁移到 TiDB 时，迁移任务应如何拆分以降低单个任务异常的影响？"
+    ],
+    "ms": 4087,
+    "cost": 0.0005373
+  },
+  {
+    "id": "v2-0567",
+    "type": "multi",
+    "question": "在同一集群使用 TiDB Lightning 逻辑导入模式，并需要日志备份和 TiCDC 正常工作时，部署主机和资源配置应注意什么？",
+    "sub_questions": [
+      "TiDB Lightning 逻辑导入模式对部署主机有哪些要求或限制，包括能否与 TiDB、TiKV、PD 混部，以及 CPU、内存、磁盘、网络等主机资源应如何规划？",
+      "TiDB Lightning 逻辑导入模式需要哪些资源配置或参数调优来限制资源占用，以避免影响同一 TiDB 集群中的其他组件？",
+      "在同一 TiDB 集群启用日志备份时，对部署主机和集群资源配置有哪些要求，并且与 TiDB Lightning 逻辑导入模式共存时有哪些注意事项？",
+      "在同一 TiDB 集群部署 TiCDC 并保证其正常工作时，对部署主机和资源配置有哪些要求，并且与 TiDB Lightning 逻辑导入模式、日志备份共存时有哪些注意事项？"
+    ],
+    "ms": 10568,
+    "cost": 0.0011240999999999998
+  },
+  {
+    "id": "v2-0568",
+    "type": "multi",
+    "question": "TiCDC 从哪个版本开始引入新架构，新架构下 Storage sink 消费程序读取 DML 数据文件时与老架构的读取规则有什么不同？",
+    "sub_questions": [
+      "TiCDC 从哪个版本开始引入新架构？",
+      "TiCDC 新架构下 Storage sink 消费程序读取 DML 数据文件时，与老架构的读取规则有什么不同？"
+    ],
+    "ms": 2142,
+    "cost": 0.0002799
+  },
+  {
+    "id": "v2-0570",
+    "type": "multi",
+    "question": "在 TiDB 会话里设置 tidb_read_staleness 读取历史数据后，哪些操作仍读最新数据？这种 Stale Read 适合哪些场景，读完历史数据又怎样恢复读取最新版本？",
+    "sub_questions": [
+      "在 TiDB 会话中设置 tidb_read_staleness 读取历史数据后，哪些操作或语句仍然读取最新数据？",
+      "TiDB 的 Stale Read（历史数据读取）适合哪些应用场景？",
+      "在 TiDB 会话中设置 tidb_read_staleness 读取历史数据后，如何恢复为读取最新版本的数据？"
+    ],
+    "ms": 3011,
+    "cost": 0.000379668
+  },
+  {
+    "id": "v2-0572",
+    "type": "multi",
+    "question": "使用 TiDB Lightning 的物理导入模式导入数据时，前置检查会额外关注哪些方面？单个 TiDB Lightning 实例最多能导入多大的数据量？",
+    "sub_questions": [
+      "使用 TiDB Lightning 物理导入模式导入数据时，前置检查除了常规检查外还会额外关注哪些方面？",
+      "单个 TiDB Lightning 实例最多能导入多大的数据量？"
+    ],
+    "ms": 1210,
+    "cost": 0.00018839999999999997
+  },
+  {
+    "id": "v2-0585",
+    "type": "multi",
+    "question": "如果想调整一个正在运行的 DDL 作业的参数，或者取消它，应该分别使用哪个管理语句？取消 DDL 作业时如何获取作业 ID，取消成功后原 SQL 会返回什么错误？",
+    "sub_questions": [
+      "查询 TiDB 中正在运行的 DDL 作业及其作业 ID 应使用哪个管理语句，语法是什么",
+      "调整 TiDB 中正在运行的 DDL 作业的参数（如修改作业的并发度等）应使用哪个管理语句，语法是什么",
+      "取消 TiDB 中正在运行的 DDL 作业应使用哪个管理语句，语法是什么",
+      "TiDB 中 DDL 作业被取消后，原先提交该 DDL 的 SQL 语句会返回什么错误信息"
+    ],
+    "ms": 5357,
+    "cost": 0.000637068
+  },
+  {
+    "id": "v2-0586",
+    "type": "multi",
+    "question": "使用 DM 同步上游 MySQL 的 gh-ost 或 pt-osc online DDL 变更时，DM 做了哪些特殊优化？开启 online-ddl 后，增量复制的起始点有什么限制？",
+    "sub_questions": [
+      "使用 TiDB DM 同步上游 MySQL 的 gh-ost 或 pt-osc online DDL 变更时，DM 做了哪些特殊优化？",
+      "在 TiDB DM 中开启 online-ddl 后，增量复制的起始点有什么限制？"
+    ],
+    "ms": 2546,
+    "cost": 0.000296868
+  },
+  {
+    "id": "v2-0656",
+    "type": "real",
+    "question": "TABLE_STORAGE_STATS 里的数据大小我理解是压缩前的数据量大小，对吗？每张表压缩后的大小在哪里可以取到？",
+    "sub_questions": [
+      "TiDB 中 INFORMATION_SCHEMA.TABLE_STORAGE_STATS 里的数据大小字段表示的是压缩前的数据量还是压缩后的数据量？",
+      "在 TiDB 中，如何查询每张表压缩后的数据大小？"
+    ],
+    "ms": 2903,
+    "cost": 0.00037499999999999995
+  },
+  {
+    "id": "v2-0658",
+    "type": "real",
+    "question": "想请教一下有什么方式可以更快地从 TiDB 删除数据？目前的 query 删除 50,000 行需要 40-50s，非常慢。",
+    "sub_questions": [
+      "TiDB 中 DELETE 语句执行缓慢的原因和影响因素有哪些（如单事务过大、二级索引维护、锁冲突、GC 等）？",
+      "TiDB 有哪些可以快速批量删除大量数据的方式（如 DELETE ... LIMIT 分批提交、DROP/TRUNCATE PARTITION、ADMIN DELETE RANGE）？",
+      "在 TiDB 中删除大批量数据时，有哪些性能调优参数和最佳实践（如事务大小限制、batch 大小、并发度、tidb_dml_batch_size 等）？",
+      "TiDB 中 DROP PARTITION、TRUNCATE PARTITION、TRUNCATE TABLE 的用法、适用场景和限制是什么？"
+    ],
+    "ms": 4143,
+    "cost": 0.0004584
+  },
+  {
+    "id": "v2-0659",
+    "type": "real",
+    "question": "用了 TiDB 还需要分表吗？在什么情况下要分表？听说 TiDB 单表不建议超过 200G，表太大建索引会很麻烦，是这样吗？有没有别的处理方式？",
+    "sub_questions": [
+      "TiDB 是否还需要像 MySQL 那样做分库分表？在什么情况下仍然建议对 TiDB 的表进行拆分或分区？",
+      "TiDB 单表数据量是否有“不建议超过 200GB”这类上限或建议？官方对单表大小的限制和最佳实践是什么？",
+      "在 TiDB 中给大表（如数百 GB 的表）创建索引会遇到哪些问题和开销，在线 DDL 对存储与性能有什么影响？",
+      "TiDB 中除了分表之外，还有哪些处理超大表的方式（如分区表、聚簇索引、冷热数据分离、归档等），各自适用什么场景？"
+    ],
+    "ms": 5129,
+    "cost": 0.00042946799999999996
+  },
+  {
+    "id": "v2-0660",
+    "type": "real",
+    "question": "tiup 一般什么情况下会触发 fetch timestamp.json from mirror？执行 tiup cluster display <集群名> 时遇到 fetch /timestamp.json from mirror 失败。",
+    "sub_questions": [
+      "TiUP 在什么情况下会向 mirror 请求 timestamp.json 这类镜像元数据：哪些操作或命令会触发它，本地元数据缓存过期后是否也会重新拉取？",
+      "执行 tiup cluster display <集群名> 时，TiUP 为什么需要从 mirror 读取 timestamp.json；该命令启动时如何解析组件和集群信息的版本？",
+      "tiup 报错 fetch /timestamp.json from mirror 失败的常见原因有哪些，分别如何排查和解决？例如镜像地址配置、网络可达性、TIUP_MIRRORS 环境变量、离线模式和本地缓存等。"
+    ],
+    "ms": 4962,
+    "cost": 0.0004623
+  },
+  {
+    "id": "v2-0663",
+    "type": "real",
+    "question": "咨询一下 TiDB 节点下线步骤。TiDB 节点是无状态的，按说没什么问题，但以前没处理过，想确认一下：先 SLB 权重调 0，再 stop、disable、scale-in，是否需要 reload？以上步骤有什么遗漏吗？",
+    "sub_questions": [
+      "在 TiDB 集群中下线一个 TiDB SQL 节点的官方推荐步骤和命令顺序是什么，包括从 SLB 摘除流量、停止 TiDB 服务、禁用开机自启、使用 TiUP 缩容以及下线后的清理检查？",
+      "TiDB SQL 节点是无状态节点，下线前是否还需要做数据搬迁、Region 调度或 PD 层面的摘除操作，还是只需处理连接和进程？",
+      "在 TiDB 节点下线流程中，将 SLB 后端权重调为 0 后，或执行 stop、disable、scale-in 后，是否需要执行 reload 操作；如果需要，reload 的对象和时机是什么？",
+      "按“SLB 权重调 0 → stop → disable → scale-in”的顺序下线 TiDB 节点是否存在遗漏，完整流程还应包含哪些必要步骤或风险检查，例如连接排空、健康检查、监控告警、防火墙和残留配置清理？"
+    ],
+    "ms": 14078,
+    "cost": 0.001444068
+  },
+  {
+    "id": "v2-0666",
+    "type": "real",
+    "question": "在会话1对一条数据执行 for update 后不提交，会话2执行 for update skip locked 仍能查询到该数据，是否说明 skip locked 失效？怎么解决？",
+    "sub_questions": [
+      "TiDB 中 SELECT ... FOR UPDATE SKIP LOCKED 的语义、适用的事务模式（乐观/悲观）和隔离级别是什么？",
+      "在 TiDB 中，会话 1 对一行执行 SELECT ... FOR UPDATE 且未提交时，会话 2 执行 SELECT ... FOR UPDATE SKIP LOCKED 是否应该跳过该行？实际行为如何？",
+      "如果 TiDB 中 SKIP LOCKED 没有跳过被未提交 FOR UPDATE 锁定的行，应该通过哪些配置、事务模式或 SQL 使用方式来解决？"
+    ],
+    "ms": 4631,
+    "cost": 0.000495468
+  },
+  {
+    "id": "v2-0668",
+    "type": "real",
+    "question": "主从 TiDB 集群通过 CDC 同步，主库修改 3 亿数据的大表结构（耗时约 2 小时）后 CDC 同步中断报 ErrReachMaxTry/invalid connection，从库上出现很多条相同的 ALTER TABLE SQL。原因是什么，如何解决？",
+    "sub_questions": [
+      "TiCDC 同步链路中，当上游执行耗时很长的 DDL（例如对 3 亿行大表执行 ALTER TABLE，持续约 2 小时）时，为什么会触发 ErrReachMaxTry / invalid connection 错误，从而导致同步中断？",
+      "TiCDC 的 DDL 同步机制是怎样的（包括 owner 选举、DDL sink、schema 版本与 checkpoint 推进、DDL 作业重试），它在长时间 DDL 执行期间会出现什么行为？",
+      "为什么 CDC 同步中断并恢复后，下游从库上会出现很多条相同的 ALTER TABLE SQL？这与 TiCDC 的 DDL 重试、changefeed 重启或任务重建有什么关系？",
+      "对于主从 TiDB 集群通过 TiCDC 同步、主库需要对大表执行长耗时 DDL 的场景，有哪些解决办法和规避措施（如参数调优、使用在线 DDL 工具、暂停或重建 changefeed、分批执行等）？"
+    ],
+    "ms": 6340,
+    "cost": 0.0005998679999999999
+  },
+  {
+    "id": "v2-0670",
+    "type": "real",
+    "question": "现在AI时代，向量库用的比较多，真正分布式向量库不多，tidb是个选择，不知道对向量支持力度有多大？",
+    "sub_questions": [
+      "TiDB 目前支持哪些向量数据类型和向量函数，分别适用于什么场景？",
+      "TiDB 支持哪些向量索引类型（如 HNSW、IVF 等），这些向量索引的使用限制和性能特点是什么？",
+      "TiDB 作为分布式数据库，在分布式向量检索、数据分片和水平扩展方面支持哪些能力？",
+      "TiDB 在 AI 应用生态中的向量检索集成能力如何，例如与 LangChain、LlamaIndex 等框架的兼容性以及混合检索支持情况？"
+    ],
+    "ms": 3389,
+    "cost": 0.00034589999999999995
+  },
+  {
+    "id": "v2-0674",
+    "type": "real",
+    "question": "嵌套子查询排序问题：子查询倒序，外层查询依然升序，数据量在10w左右，为什么会这样？",
+    "sub_questions": [
+      "SQL 执行顺序中，子查询里的 ORDER BY 是否能保证外层查询返回结果的顺序？",
+      "TiDB 优化器在什么情况下会消除或忽略子查询中的 ORDER BY 排序？",
+      "外层查询没有 ORDER BY 时，TiDB 返回结果的顺序是否确定？",
+      "数据量约 10 万行时，TiDB 优化器对子查询中 ORDER BY 的处理是否会因统计信息或执行计划变化而不同？"
+    ],
+    "ms": 4929,
+    "cost": 0.0005522999999999999
+  },
+  {
+    "id": "v2-0677",
+    "type": "real",
+    "question": "表数据量1500w，现在用datax运行sql做导入导出，性能非常低，导入要2小时，导出要1小时。想问有没有快速的导入导出文件的方法，字段格式和分隔符要能自定义。",
+    "sub_questions": [
+      "TiDB 有哪些高效的批量数据导入方式（如 TiDB Lightning、IMPORT INTO），它们相比 DataX 逐行写入的性能如何，各自的适用场景和限制是什么",
+      "TiDB 有哪些将数据快速导出成文件的方法（如 Dumpling、SELECT ... INTO OUTFILE），这些方法导出千万行级数据的性能特点是什么",
+      "TiDB Lightning 和 IMPORT INTO 导入 CSV 或 TSV 文件时，如何自定义字段分隔符、行分隔符以及字段格式（如 CSV header、quote、NULL 值的表示）",
+      "Dumpling 导出数据以及 SELECT ... INTO OUTFILE 导出数据时，如何自定义字段分隔符、行分隔符和字段格式"
+    ],
+    "ms": 6835,
+    "cost": 0.000744168
+  },
+  {
+    "id": "v2-0684",
+    "type": "real",
+    "question": "br 8.5.1 的工具可以备份恢复 8.5.2 的集群吗？br 工具的兼容性在哪个官方文档有写？",
+    "sub_questions": [
+      "BR 8.5.1 版本的备份恢复工具是否可以备份和恢复 TiDB 8.5.2 版本的集群？",
+      "TiDB 官方文档中在哪里说明 BR（Backup & Restore）工具的版本兼容性？"
+    ],
+    "ms": 3047,
+    "cost": 0.0003975
+  },
+  {
+    "id": "v2-0686",
+    "type": "real",
+    "question": "使用普通用户（非 sudoer）安装 TiDB 集群时报错，环境不允许使用 root 用户，也禁止 su 和 sudo，请问 TiDB 是否支持非 root 的普通用户安装？",
+    "sub_questions": [
+      "TiDB 是否支持使用非 root 的普通用户（非 sudoer）部署 TiDB 集群，TiUP 部署时对执行用户身份有哪些要求",
+      "在禁止使用 root、su 和 sudo 的环境下，TiDB 部署前依赖的环境检查与系统配置项（如关闭 swap、透明大页 THP、防火墙、文件描述符 ulimit、时钟同步等）如何检查或跳过，有哪些相关部署参数"
+    ],
+    "ms": 4008,
+    "cost": 0.00036256799999999996
+  },
+  {
+    "id": "v2-0694",
+    "type": "real",
+    "question": "亿级表恢复后，如果不先清除 TiFlash 副本，打开表就会报错 1105-Exception；清除 TiFlash 后可正常打开和查询。如何才能让恢复的表可以使用 TiFlash？是恢复命令的原因还是已有文件损坏？",
+    "sub_questions": [
+      "在 TiDB 中恢复一张已有 TiFlash 副本的表时，为什么打开表会报 1105-Exception 错误？该错误与 TiFlash 副本元数据、Region 状态或表定义有什么关系？",
+      "使用 BR 等工具恢复表后，如何正确为恢复的表重新创建或同步 TiFlash 副本，使其可以正常使用 TiFlash 查询？",
+      "对于已有 TiFlash 副本的表，恢复前应先清除 TiFlash 副本再恢复，还是恢复后再重建 TiFlash 副本？TiDB 官方推荐的操作流程是什么？",
+      "如何判断恢复表时报 1105-Exception 是由恢复命令或恢复流程导致，还是由 TiFlash 已有数据文件损坏导致？需要检查哪些日志、系统表、TiFlash 状态和文件信息？"
+    ],
+    "ms": 6858,
+    "cost": 0.000650568
+  },
+  {
+    "id": "v2-0697",
+    "type": "real",
+    "question": "TiDB 支持在线扩容，扩容前后有没有需要规避的风险？扩容后数据均衡阶段会影响业务吗？业务侧需要做哪些配合工作？",
+    "sub_questions": [
+      "TiDB 在线扩容前需要做哪些前置检查、需要规避哪些风险？",
+      "TiDB 在线扩容完成后需要做哪些检查、需要规避哪些风险？",
+      "TiDB 扩容后的数据均衡阶段（如 Region 调度、Leader 迁移）是否会影响业务，影响机制和典型表现是什么？",
+      "在 TiDB 在线扩容及数据均衡期间，业务侧需要做哪些配合工作？"
+    ],
+    "ms": 4575,
+    "cost": 0.0004839
+  },
+  {
+    "id": "v2-0704",
+    "type": "real",
+    "question": "建表时使用 pre_split_regions 参数预分配 regions，发现 LEADER_STORE_ID 有时候都在同一个节点，有时候多数分布在一个节点，不会适当均匀分布，这是为什么？",
+    "sub_questions": [
+      "TiDB 建表时 pre_split_regions 参数如何预分配 Region，以及预分配出的 Region 的初始副本和 Leader 是如何确定的？",
+      "TiDB 中 Region Leader 的选举与 PD 的 Leader 调度机制是什么，为什么新分裂或预分配的 Region 的 LEADER_STORE_ID 可能集中在同一个 TiKV 节点？",
+      "哪些因素会导致 pre_split_regions 预分配的 Region Leader 分布不均匀（例如调度策略、Store 限制、Region 大小、随机性、副本数或 PD 配置），应如何排查？"
+    ],
+    "ms": 5040,
+    "cost": 0.000475368
+  },
+  {
+    "id": "v2-0714",
+    "type": "real",
+    "question": "在TiDB的乐观事务模型和悲观事务模型下，模拟“银行转账”这类存在热点账户高频并发更新的场景时，TPS和P99/P999延迟通常会受多大程度影响？有没有具体的参数调优实践或业务侧设计模式可以有效缓解“单点写”热点问题？",
+    "sub_questions": [
+      "TiDB 的乐观事务模型在“银行转账”类热点账户高频并发更新场景下，TPS 和 P99/P999 延迟通常受多大影响，主要受哪些因素制约？",
+      "TiDB 的悲观事务模型在“银行转账”类热点账户高频并发更新场景下，TPS 和 P99/P999 延迟通常受多大影响，与乐观事务模型相比表现有何差异？",
+      "TiDB 针对单点写热点问题有哪些具体的参数调优实践，例如事务模式、锁相关参数、调度与 Region 分布、负载均衡或限流配置？",
+      "在业务侧有哪些设计模式可以缓解 TiDB 中“银行转账”类热点账户的单点写热点问题，例如账户拆分、分片记账、批量合并、异步化或流水化处理？"
+    ],
+    "ms": 4547,
+    "cost": 0.000495168
+  },
+  {
+    "id": "v2-0717",
+    "type": "real",
+    "question": "TiDB 采用计算存储分离架构，该设计带来哪些优势？",
+    "sub_questions": [
+      "TiDB 的计算存储分离架构由哪些组件构成（TiDB Server、TiKV、PD、TiFlash 等），各自承担什么职责、如何分工协作？",
+      "TiDB 的计算存储分离架构带来了哪些优势，例如在弹性扩缩容、计算与存储资源独立调度、资源隔离、成本与运维等方面？"
+    ],
+    "ms": 2419,
+    "cost": 0.0002883
+  },
+  {
+    "id": "v2-0718",
+    "type": "real",
+    "question": "我们团队从 MySQL 迁移到 TiDB 后，发现原本在 MySQL 里用得好好的自增主键，到了 TiDB 高并发写入时性能反而变差了，监控显示只有一个 TiKV 节点在忙。这该怎么分析和解决？",
+    "sub_questions": [
+      "TiDB 的自增主键（AUTO_INCREMENT）是如何分配和写入的，为什么高并发写入时可能导致热点集中在单个 TiKV 节点或单个 Region 上？",
+      "在 TiDB 中如何监控和定位由自增主键引起的写入热点，例如通过 Grafana、TiDB Dashboard 或热点相关系统表判断哪个 Region/TiKV 节点在忙？",
+      "针对 TiDB 自增主键造成的高并发写入热点，有哪些可用的优化方案，例如调整 AUTO_ID_CACHE、使用 AUTO_RANDOM、SHARD_ROW_ID_BITS 或其他主键设计方式，各自适用场景和限制是什么？",
+      "从 MySQL 迁移到 TiDB 后，自增主键在 MySQL 中表现正常但在 TiDB 高并发下性能变差，这与 MySQL 的自增分配机制和 TiDB 分布式存储架构有哪些关键差异？"
+    ],
+    "ms": 4473,
+    "cost": 0.000423168
+  },
+  {
+    "id": "v2-0723",
+    "type": "real",
+    "question": "滚动重启 TiDB 节点时前端连接大量断开，有无平滑重启配置减少抖动？",
+    "sub_questions": [
+      "TiDB 节点滚动重启时，TiDB 是否支持优雅关闭或平滑重启，相关配置项（如 graceful-wait-before-shutdown）的作用、默认值和配置方法是什么？",
+      "在 TiDB 滚动重启过程中，如何配置负载均衡器（如 HAProxy）的健康检查和连接排空，以减少前端连接大量断开和抖动？",
+      "TiDB 客户端或应用连接池在 TiDB 滚动重启时，应如何配置重试、超时和连接生命周期，以减少连接断开造成的抖动？"
+    ],
+    "ms": 11097,
+    "cost": 0.0011438999999999998
+  },
+  {
+    "id": "v2-0724",
+    "type": "real",
+    "question": "业务离线数据同步场景，使用单条事务执行批量 INSERT，单次写入约 45 万行业务明细数据，提交阶段抛出 transaction is too large 错误，整条事务回滚。想咨询规范的批量写入优化方案。",
+    "sub_questions": [
+      "TiDB 中出现 transaction is too large 错误的原因是什么，事务总大小限制由哪些配置项（如 txn-total-size-limit）控制，各配置项的默认值和生效范围是什么",
+      "TiDB 对单个事务的写入量有哪些限制和风险，官方对超大事务的处理建议是什么，例如如何拆分事务、事务内存限制、GC 与事务超时的影响",
+      "TiDB 执行批量 INSERT 时有哪些优化手段，例如单条 INSERT 语句包含多少行、是否需要分批提交、并发写入、使用 Prepared Statement 或 INSERT IGNORE 等对写入性能的影响",
+      "在离线数据同步场景下向 TiDB 导入大量数据时，官方推荐使用哪些工具或方案（如 TiDB Lightning、LOAD DATA、Dumpling/TiCDC 等），各方案的适用场景和注意事项是什么"
+    ],
+    "ms": 5525,
+    "cost": 0.000496668
+  },
+  {
+    "id": "v2-0728",
+    "type": "real",
+    "question": "7.1.1 升级到 8.5.1，CentOS 7 系统，可以直接升级吗？准备新集群部署 7.1.1，BR 迁移、TiCDC 拉平后原地升级到 8.5.1，会不会有不可控问题或已知问题？",
+    "sub_questions": [
+      "TiDB 从 7.1.1 直接升级到 8.5.1 是否被官方支持？跨多个大版本升级需要满足哪些前置条件（如升级路径、是否必须先经过中间版本、滚动升级顺序）？",
+      "TiDB 8.5.1 是否支持部署在 CentOS 7 上？对操作系统内核、glibc 版本等有哪些最低要求？",
+      "使用 BR 从 TiDB 7.1.1 集群备份的数据恢复到 TiDB 8.5.1 集群是否兼容？是否存在版本差异导致的已知问题或限制？",
+      "TiDB 7.1.1 与 8.5.1 之间使用 TiCDC 做数据同步（拉平）是否兼容？从 7.1.1 原地升级到 8.5.1 时 TiCDC 有哪些已知问题和注意事项？"
+    ],
+    "ms": 3896,
+    "cost": 0.000443568
+  },
+  {
+    "id": "v2-0729",
+    "type": "real",
+    "question": "8.5.4版本newarch配置不起作用，表路由功能用不了。TiCDC节点已开启newarch并重启生效，但Changefeed任务启动报错；官方说8.5.4开启该配置就可以实现表路由同步。",
+    "sub_questions": [
+      "TiCDC v8.5.4 中如何启用 newarch（新架构）配置，需要修改哪些配置文件与配置项，以及有哪些前置条件？",
+      "TiCDC v8.5.4 的表路由（table routing）功能支持情况与版本条件是什么，启用表路由是否依赖 newarch 或其他开关？",
+      "TiCDC 开启 newarch 后，Changefeed 启动时可能报错的原因有哪些？应如何排查配置项校验失败、sink 或表路由规则不合法等问题？",
+      "TiCDC newarch 模式下，表路由规则在 TiCDC 节点配置和 Changefeed 配置中的具体写法与示例是什么？"
+    ],
+    "ms": 8449,
+    "cost": 0.000867168
+  },
+  {
+    "id": "v2-0732",
+    "type": "real",
+    "question": "在服务器资源充足的情况下，哪些数据库参数可以调大？",
+    "sub_questions": [
+      "在服务器 CPU 和内存资源充足的情况下，TiDB 实例的配置文件（tidb.toml）以及系统变量中，有哪些参数可以调大以提升性能？",
+      "在服务器 CPU 和内存资源充足的情况下，TiKV 实例的配置文件中，有哪些与并发、缓存、线程数、块大小等相关的参数可以调大？",
+      "在服务器资源充足的情况下，PD 的配置参数中有哪些可以调大（如调度并发、存储容量、心跳相关参数）？"
+    ],
+    "ms": 5401,
+    "cost": 0.0005625
+  },
+  {
+    "id": "v2-0733",
+    "type": "real",
+    "question": "使用 TiCDC 部署从库后，将主库慢 SQL 在从库回放，部分 SQL 比主库慢很多；主库执行计划用 TiFlash，从库用 IndexRangeScan，使用 hint READ_FROM_STORAGE 也无法强制从库 SQL 用 TiFlash，ignore_index 也无效，hint 看起来不生效。",
+    "sub_questions": [
+      "使用 TiCDC 部署从库后，将主库慢 SQL 在从库回放时，为什么同一 SQL 在主库执行计划使用 TiFlash，而在从库使用 IndexRangeScan？",
+      "TiDB 的 READ_FROM_STORAGE hint 在什么条件下生效、有哪些限制，为什么在 TiCDC 从库上可能无法强制 SQL 使用 TiFlash？",
+      "TiDB 的 ignore_index hint 在什么条件下生效、有哪些限制，为什么在 TiCDC 从库上可能无效？",
+      "TiCDC 从主库同步到从库并回放 SQL 时，是否会保留原 SQL 中的 hint，哪些情况会导致 hint 在从库不生效？"
+    ],
+    "ms": 7931,
+    "cost": 0.000870468
+  },
+  {
+    "id": "v2-0735",
+    "type": "real",
+    "question": "现在有一套 tidb 数据库，3tidb、3pd、3tikv、1tiflash，由于资源不够，打算将一台 Ubuntu 系统、arm 架构的服务器当作 tiflash 节点加入 tidb 数据库，请问这样加入是否有问题？",
+    "sub_questions": [
+      "TiFlash 支持哪些 CPU 架构？是否支持 ARM64（aarch64）架构部署？",
+      "TiFlash 支持哪些操作系统及版本？Ubuntu 是否在 TiFlash 官方支持的操作系统列表中，对 ARM 平台有哪些版本要求？",
+      "TiDB 集群中能否同时存在 x86_64 和 ARM64 两种不同 CPU 架构的节点（例如已有 x86 节点、新增一台 ARM 的 TiFlash 节点），混合架构部署有哪些限制或注意事项？",
+      "向已有 TiDB 集群新增一个 TiFlash 节点需要满足哪些硬件资源和部署前提条件（CPU、内存、磁盘、文件系统、端口、PD 调度等）？"
+    ],
+    "ms": 4792,
+    "cost": 0.000449268
+  },
+  {
+    "id": "v2-0597",
+    "type": "unanswerable_near",
+    "question": "TiKV coprocessor 的 Executor trait 必须实现哪些方法，handle_request 的返回类型具体是什么？",
+    "sub_questions": [
+      "TiKV coprocessor 的 Executor trait 必须实现哪些方法？",
+      "TiKV coprocessor 中 Executor trait 的 handle_request 方法的返回类型具体是什么？"
+    ],
+    "ms": 1655,
+    "cost": 0.0002136
+  },
+  {
+    "id": "v2-0599",
+    "type": "unanswerable_near",
+    "question": "购买 TiDB Enterprise 永久授权时，一套 16 核生产集群的目录价和三年原厂支持费分别是多少？",
+    "sub_questions": [
+      "TiDB Enterprise 永久授权（一套 16 核生产集群）的目录价是多少？",
+      "TiDB Enterprise 针对一套 16 核生产集群的三年原厂支持费是多少？"
+    ],
+    "ms": 2179,
+    "cost": 0.0003018
+  },
+  {
+    "id": "v2-0602",
+    "type": "unanswerable_near",
+    "question": "SQL 函数 TIDB_REGION_PEER_COUNT() 的参数和返回值是什么？",
+    "sub_questions": [
+      "TiDB 的 SQL 函数 TIDB_REGION_PEER_COUNT() 接受哪些参数，返回值是什么？"
+    ],
+    "ms": 1551,
+    "cost": 0.00022859999999999997
+  },
+  {
+    "id": "v2-0604",
+    "type": "unanswerable_near",
+    "question": "为什么 TiKV 的 coprocessor 要长期维护一套 non-vectorized executor，而不是一次性全部向量化？",
+    "sub_questions": [
+      "TiKV coprocessor 的向量化执行器目前覆盖了哪些算子和表达式，哪些算子或表达式仍依赖非向量化 executor？",
+      "TiKV coprocessor 在哪些场景下仍需要非向量化 executor，例如兼容性、正确性、边界条件、性能回退或尚未向量化的功能？",
+      "TiKV 若一次性把 coprocessor 的所有算子和表达式全部向量化，会面临哪些技术障碍、正确性风险和工程约束？",
+      "TiKV 在向量化与非向量化 executor 长期并存时，如何选择执行路径、处理回退并逐步扩大向量化覆盖范围？"
+    ],
+    "ms": 7014,
+    "cost": 0.00075
+  },
+  {
+    "id": "v2-0610",
+    "type": "unanswerable_near",
+    "question": "TiKV 的 Storage trait 中 async_snapshot 返回的 Snapshot 类型定义在哪个 crate 里？",
+    "sub_questions": [
+      "TiKV 的 Storage trait 中 async_snapshot 方法返回的 Snapshot 类型定义在哪个 crate 里？"
+    ],
+    "ms": 1000,
+    "cost": 0.000162
+  },
+  {
+    "id": "v2-0613",
+    "type": "unanswerable_near",
+    "question": "使用 FineBI 6.0 连接 TiDB 7.5 时，JDBC 驱动需要设置哪些 sessionVariables 和 characterEncoding 参数才能让报表中文排序与 utf8mb4_general_ci 一致？",
+    "sub_questions": [
+      "在 TiDB 7.5 中，哪些会话变量（如 collation_connection、collation_server、character_set_client、character_set_connection、character_set_results）会影响字符串比较与 ORDER BY 排序使用的排序规则，以及如何通过 JDBC 连接串的 sessionVariables 参数一次性设置这些变量？",
+      "FineBI 6.0 使用 MySQL JDBC 驱动连接 TiDB 7.5 时，characterEncoding 参数应如何取值（utf8 还是 utf8mb4），是否还需同时设置 connectionCollation、useUnicode 或 characterSetResults 等参数才能保证中文数据按 utf8mb4 正确传输与比较？",
+      "在 TiDB 7.5 中，utf8mb4_general_ci 与 utf8mb4_bin、utf8mb4_unicode_ci 等排序规则对中文排序结果的差异是什么，报表查询要如何指定排序规则（例如会话级排序规则设置或 ORDER BY ... COLLATE utf8mb4_general_ci）才能让中文排序与 utf8mb4_general_ci 的结果保持一致？"
+    ],
+    "ms": 5105,
+    "cost": 0.000617568
+  },
+  {
+    "id": "v2-0632",
+    "type": "unanswerable_near",
+    "question": "TiDB 原厂在中国大陆的售前咨询电话、区域销售负责人姓名和办公地址是什么？",
+    "sub_questions": [
+      "TiDB 原厂 PingCAP 在中国大陆的售前咨询电话是多少？",
+      "TiDB 原厂 PingCAP 在中国大陆的区域销售负责人姓名是什么？",
+      "TiDB 原厂 PingCAP 在中国大陆的办公地址有哪些？"
+    ],
+    "ms": 2250,
+    "cost": 0.0002592
+  },
+  {
+    "id": "v2-0633",
+    "type": "unanswerable_near",
+    "question": "每天写入 20 亿行时序数据，raftstore.apply-pool-size 具体设多少合适？",
+    "sub_questions": [
+      "TiDB 中 raftstore.apply-pool-size 参数的作用、默认值以及它控制什么线程池？",
+      "在 TiDB 中，如何根据写入负载（例如每天写入 20 亿行时序数据）来调整 raftstore.apply-pool-size 的取值？",
+      "针对时序数据写入场景，TiDB 官方文档或最佳实践对 raftstore 相关线程池（包括 apply-pool-size）有哪些调优建议？",
+      "是否有官方文档或社区案例给出过 raftstore.apply-pool-size 的具体设置示例或推荐值？"
+    ],
+    "ms": 5100,
+    "cost": 0.0005664
+  },
+  {
+    "id": "v2-0635",
+    "type": "unanswerable_near",
+    "question": "用阿里云抢占式实例跑 TiKV，节点被回收的实际概率大概多少，规避配置具体怎么写？",
+    "sub_questions": [
+      "阿里云抢占式实例的回收机制是怎样的，各类实例规格和地域的实际回收概率/回收率大概是多少",
+      "TiKV 部署在阿里云抢占式实例上时，如何配置 PD 的副本数和 Region 调度策略（如多副本、跨可用区或按 label 打散）来容忍节点被回收",
+      "阿里云抢占式实例被回收前的通知机制（例如中断通知、实例元数据事件）如何与 TiKV 的 leader 驱逐和 PD 节点下线配合使用",
+      "TiDB 集群在阿里云上使用抢占式实例的官方实践建议：哪些组件可以放在抢占式实例上，哪些组件必须使用包年包月或按量付费实例"
+    ],
+    "ms": 6642,
+    "cost": 0.0006411
+  },
+  {
+    "id": "v2-0636",
+    "type": "unanswerable_near",
+    "question": "TiKV 配置项 coprocessor.concurrent-task-batch-limit-v2 的默认值是多少？",
+    "sub_questions": [
+      "TiKV 配置项 coprocessor.concurrent-task-batch-limit-v2 的默认值是多少？"
+    ],
+    "ms": 955,
+    "cost": 0.0001359
+  },
+  {
+    "id": "v2-0638",
+    "type": "unanswerable_near",
+    "question": "TiDB 的 kv 包里 tikvTxn 的 Commit 是怎么调用 twoPhaseCommitter 完成两阶段提交的？",
+    "sub_questions": [
+      "TiDB 的 kv 包中 tikvTxn 的 Commit 方法是如何调用 twoPhaseCommitter 完成两阶段提交的？"
+    ],
+    "ms": 1948,
+    "cost": 0.0002538
+  },
+  {
+    "id": "v2-0640",
+    "type": "unanswerable_near",
+    "question": "为什么 TiDB 的 Chunk 内存格式用列式而不是行式？这个设计当时有哪些备选方案，为什么被否掉了？",
+    "sub_questions": [
+      "TiDB 的 Chunk 内存格式为什么采用列式存储而不是行式存储？",
+      "TiDB 设计 Chunk 内存格式时考虑过哪些备选方案？",
+      "TiDB Chunk 设计时未采用的各备选内存格式方案分别因为什么原因被否掉？"
+    ],
+    "ms": 3557,
+    "cost": 0.0004272
+  },
+  {
+    "id": "v2-0641",
+    "type": "unanswerable_far",
+    "question": "Redis 的 AOF 重写是怎么触发的？",
+    "sub_questions": [
+      "Redis 的 AOF 重写（AOF rewrite）是由哪些条件触发、通过哪些配置项和命令触发的？"
+    ],
+    "ms": 1349,
+    "cost": 0.000141
+  },
+  {
+    "id": "v2-0642",
+    "type": "unanswerable_far",
+    "question": "MongoDB 分片集群的 chunk 迁移由哪个组件负责？",
+    "sub_questions": [
+      "MongoDB 分片集群中，负责 chunk 迁移的组件是哪个？"
+    ],
+    "ms": 1010,
+    "cost": 0.0001398
+  },
+  {
+    "id": "v2-0644",
+    "type": "unanswerable_far",
+    "question": "PostgreSQL 的 autovacuum 触发阈值怎么计算？",
+    "sub_questions": [
+      "PostgreSQL 的 autovacuum 触发阈值（autovacuum_vacuum_threshold、autovacuum_vacuum_scale_factor 等参数）是如何计算、何时触发 autovacuum 的？"
+    ],
+    "ms": 2310,
+    "cost": 0.0002064
+  },
+  {
+    "id": "v2-0646",
+    "type": "unanswerable_far",
+    "question": "ClickHouse 的 MergeTree 引擎什么时候合并 part？",
+    "sub_questions": [
+      "ClickHouse 的 MergeTree 引擎在什么条件下触发 part 的合并（merge）？"
+    ],
+    "ms": 1103,
+    "cost": 0.000141
+  },
+  {
+    "id": "v2-0647",
+    "type": "unanswerable_far",
+    "question": "Oracle RAC 的缓存融合是怎么工作的？",
+    "sub_questions": [
+      "Oracle RAC 的缓存融合（Cache Fusion）是如何工作的？"
+    ],
+    "ms": 2861,
+    "cost": 0.0003012
+  },
+  {
+    "id": "v2-0650",
+    "type": "unanswerable_far",
+    "question": "React 的 useEffect 清理函数什么时候执行？",
+    "sub_questions": [
+      "React 的 useEffect 清理函数在什么时候执行？"
+    ],
+    "ms": 1620,
+    "cost": 0.00011640000000000001
+  },
+  {
+    "id": "v2-0654",
+    "type": "unanswerable_far",
+    "question": "ZooKeeper 的 ZAB 协议如何选主？",
+    "sub_questions": [
+      "ZooKeeper 的 ZAB 协议如何选出新的 Leader（包括 Leader 选举的触发条件、投票与比较规则、选举后的数据同步过程）？"
+    ],
+    "ms": 1729,
+    "cost": 0.000162
+  },
+  {
+    "id": "v2-0655",
+    "type": "unanswerable_far",
+    "question": "Cassandra 的一致性级别 QUORUM 是怎么计算的？",
+    "sub_questions": [
+      "Cassandra 的一致性级别 QUORUM 是如何计算所需副本数的？"
+    ],
+    "ms": 782,
+    "cost": 0.0001266
+  },
+  {
+    "id": "v2-0016",
+    "type": "simple",
+    "question": "TiCDC 的双向复制能同步哪些 DDL 操作？",
+    "sub_questions": [
+      "TiCDC 双向复制（bi-directional replication）支持同步哪些 DDL 操作，哪些 DDL 不被支持或需要特殊处理"
+    ],
+    "ms": 2714,
+    "cost": 0.0003072
+  },
+  {
+    "id": "v2-0041",
+    "type": "simple",
+    "question": "在 TiDB Cloud 中怎么用 Jina AI 的嵌入模型实现语义搜索？有哪些使用限制？",
+    "sub_questions": [
+      "在 TiDB Cloud 中调用 Jina AI 嵌入模型生成文本向量的方式有哪些？",
+      "在 TiDB Cloud 中为 Jina AI 生成的嵌入向量创建向量列和向量索引的步骤是什么？",
+      "在 TiDB Cloud 中结合 Jina AI 查询嵌入执行语义搜索的完整查询流程是什么？",
+      "在 TiDB Cloud 中使用 Jina AI 嵌入模型和向量检索有哪些使用限制？"
+    ],
+    "ms": 5901,
+    "cost": 0.0006651000000000001
+  },
+  {
+    "id": "v2-0055",
+    "type": "simple",
+    "question": "在 Point Select 场景下，并发数为 100 时，TiProxy 与 HAProxy 的 QPS 和 P95 延迟分别是多少？",
+    "sub_questions": [
+      "在 Point Select 场景、并发数为 100 时，TiProxy 的 QPS 和 P95 延迟分别是多少？",
+      "在 Point Select 场景、并发数为 100 时，HAProxy 的 QPS 和 P95 延迟分别是多少？"
+    ],
+    "ms": 4581,
+    "cost": 0.0005025
+  },
+  {
+    "id": "v2-0059",
+    "type": "simple",
+    "question": "在基于多副本的单集群容灾方案中，计划内切换主备区域需要做哪些操作？",
+    "sub_questions": [
+      "TiDB 基于多副本的单集群容灾方案中，计划内将主区域切换到备区域需要执行哪些操作步骤？",
+      "TiDB 基于多副本的单集群容灾方案中，执行计划内主备区域切换前需要确认哪些前提条件和注意事项，切换完成后需要做哪些收尾操作？"
+    ],
+    "ms": 4570,
+    "cost": 0.00044639999999999995
+  },
+  {
+    "id": "v2-0062",
+    "type": "simple",
+    "question": "怎么用查询文本自动生成嵌入，并计算它与已存向量列的余弦相似度来排序？",
+    "sub_questions": [
+      "在 TiDB 中，有哪些函数或方式可以把查询文本自动转换成嵌入向量，该怎么写 SQL（例如 EMBED_TEXT 之类的函数及其参数、返回值类型）？",
+      "在 TiDB 中，如何计算查询向量与表中已存向量列之间的余弦相似度，并按相似度对结果排序（用到哪个距离或相似度函数、ORDER BY 怎么写）？",
+      "在 TiDB 中为向量列建表并做向量检索需要哪些前置条件和语法（向量列类型、向量索引的创建方式、版本要求、是否需要把查询向量做成常量或参数）？"
+    ],
+    "ms": 4080,
+    "cost": 0.0003969
+  },
+  {
+    "id": "v2-0136",
+    "type": "simple",
+    "question": "在 TiDB 中怎样为表 t 的 col1 和 col2 启用相关性扩展统计信息，让 ANALYZE 时计算相关系数？",
+    "sub_questions": [
+      "在 TiDB 中，如何为表 t 的 col1、col2 两列创建（启用）多列相关性扩展统计信息，对应的 CREATE EXTENDED STATISTICS 语法怎么写？",
+      "在 TiDB 中创建相关性扩展统计信息后，如何触发 ANALYZE 计算相关系数、有哪些相关系统变量或开关，以及如何查询验证收集到的相关系数结果？"
+    ],
+    "ms": 3266,
+    "cost": 0.00039359999999999997
+  },
+  {
+    "id": "v2-0137",
+    "type": "simple",
+    "question": "使用 TiDB Data Migration 往 TiDB 导入数据时，目标 TiKV 集群需要准备多大存储空间？",
+    "sub_questions": [
+      "使用 TiDB Data Migration 向 TiDB 导入数据时，目标 TiKV 集群所需的存储空间受哪些因素影响，应如何估算（包括副本数、压缩比、索引和系统开销等）？",
+      "TiDB 官方对 TiKV 集群存储容量的规划有哪些建议，例如单节点磁盘容量、数据量与磁盘空间的换算比例、空间不足告警阈值等？"
+    ],
+    "ms": 4323,
+    "cost": 0.0004209
+  },
+  {
+    "id": "v2-0151",
+    "type": "simple",
+    "question": "使用 OpenAI 向量嵌入时，向表中插入文档数据有哪些方式？",
+    "sub_questions": [
+      "在 TiDB 中调用 OpenAI 向量嵌入时，如何把文档文本经嵌入模型转换后写入带向量列的表中（包括使用的嵌入函数或接口、INSERT 语句写法）？",
+      "在 TiDB 中批量插入带 OpenAI 向量嵌入的文档数据时，可以借助哪些方式或工具（例如 SQL 批量 INSERT、应用程序驱动批量写入、数据导入工具）？"
+    ],
+    "ms": 3592,
+    "cost": 0.0003507
+  },
+  {
+    "id": "v2-0202",
+    "type": "simple",
+    "question": "在 TiDB Dashboard 资源管控页面用实际负载估算容量时，可选择的时间范围有什么限制？如果不满足会怎样？",
+    "sub_questions": [
+      "在 TiDB Dashboard 资源管控页面使用实际负载估算容量时，可选择的时间范围有什么限制？",
+      "在 TiDB Dashboard 资源管控页面使用实际负载估算容量时，如果所选时间范围不满足要求会发生什么？"
+    ],
+    "ms": 2402,
+    "cost": 0.0002604
+  },
+  {
+    "id": "v2-0210",
+    "type": "simple",
+    "question": "给 DM 集群打完 Hotfix 补丁后，从集群的实例列表里怎么看出哪个组件已经打了补丁？",
+    "sub_questions": [
+      "给 DM 集群打完 Hotfix 补丁后，如何从集群的实例列表中判断哪个组件已经打了补丁（实例列表展示的信息里如何识别已打补丁的组件及其版本）？"
+    ],
+    "ms": 2979,
+    "cost": 0.00030869999999999997
+  }
+]
