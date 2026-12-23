@@ -10,6 +10,7 @@
     uv run python -m eval.run_agent_eval --limit 3 --name smoke     # 先每套各跑 3 道试试，几分钱
     uv run python -m eval.run_agent_eval --name baseline-run1       # 全量：80 道 RAG 题 + 20 道工具题
     uv run python -m eval.run_agent_eval --show baseline-run1       # 不重跑，只把存好的结果再汇总一遍
+    uv run python -m eval.run_agent_eval --agent research --name research-run1   # D10：换成带路由的多 Agent
 
 结果存在 eval/results/<name>.json（逐题记录 + 配置 + 汇总），提交到 git，以后和 D10 的多 Agent 对比。
 """
@@ -19,15 +20,24 @@ import asyncio
 import json
 import re
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import asdict
 from pathlib import Path
 
 from openai import AsyncOpenAI
 
-from app.agent_core import SYSTEM_PROMPT, SYSTEM_PROMPT_VERSION, LlmLog
+from app.agent_core import SYSTEM_PROMPT, SYSTEM_PROMPT_VERSION, AgentRun, LlmLog
 from app.config import get_settings
 from app.graph_agent import run_graph_detailed
+from app.research_graph import (
+    CITATION,
+    PLANNER_PROMPT_VERSION,
+    SOURCES_HEADING,
+    extract_sources,
+    number_sources,
+    run_research_detailed,
+    source_texts,
+)
 from eval.metrics import cost, percentile, rate, tool_marks
 
 EVAL_DIR = Path(__file__).parent
@@ -111,17 +121,40 @@ async def judge(client: AsyncOpenAI, model: str, q: dict, answer: str, version: 
     return {**parse_judge(resp.choices[0].message.content), "judge_version": version}
 
 
-async def run_one(client: AsyncOpenAI, model: str, max_steps: int, q: dict, kind: str) -> dict:
+def adapt_research(final: dict) -> tuple[AgentRun, dict]:
+    """D10：把编辑部的托盘适配成 AgentRun，后面的阅卷、算账一行都不用改。
+
+    另外多记三样：走了哪条路、拆成了什么、报告引用到的原文（事后做内容核对要用；单 Agent 那条路没有全局编号，不存）。
+    """
+    run = AgentRun(answer=final["report"], messages=[], tool_logs=final["tool_logs"], llm_logs=final["llm_logs"])
+    route = "team" if len(final["sub_questions"]) >= 2 else "single"
+    extra: dict = {"route": route, "sub_questions": final["sub_questions"]}
+    if route == "team":
+        numbers = number_sources(extract_sources(final["tool_logs"]))
+        used = {int(n) for n in CITATION.findall(final["report"].split(SOURCES_HEADING)[0])}
+        extra["cited_texts"] = {numbers[src]: text for src, text in source_texts(final["tool_logs"]).items() if numbers[src] in used}
+    return run, extra
+
+
+async def answer_with(agent: str, question: str, client: AsyncOpenAI, model: str, max_steps: int) -> tuple[AgentRun, dict]:
+    """agent = single：D5 的单 Agent；research：带路由的多 Agent（简单题它自己也会走单 Agent）。"""
+    if agent == "single":
+        return await run_graph_detailed(question, client, model, max_steps), {}
+    return adapt_research(await run_research_detailed(question, client, model, max_steps))
+
+
+async def run_one(client: AsyncOpenAI, model: str, max_steps: int, q: dict, kind: str, agent: str = "single") -> dict:
     """跑一道题：Agent 回答 → （RAG 题）阅卷 → 记下评测要的所有原始数据。指标留到汇总时再算。"""
     row = {"id": q["id"], "kind": kind, "type": q.get("type") or q.get("category"), "question": q["question"]}
     start = time.perf_counter()
     try:
-        run = await run_graph_detailed(q["question"], client, model, max_steps)
+        run, extra = await answer_with(agent, q["question"], client, model, max_steps)
     except Exception as e:  # 一道题崩了不能拖垮整次评测：记下来，汇总时这道题不计正确率
         row.update(error=f"{type(e).__name__}: {e}", latency_ms=int((time.perf_counter() - start) * 1000))
         return row
     row["latency_ms"] = int((time.perf_counter() - start) * 1000)  # 端到端：用户从提问到拿到回答等了多久
     row["answer"] = run.answer
+    row.update(extra)
     row["tools_called"] = [log.tool_name for log in run.tool_logs.values()]  # 按调用顺序
     row["tool_status"] = [log.status for log in run.tool_logs.values()]
     row["llm_logs"] = [asdict(log) for log in run.llm_logs]
@@ -134,7 +167,7 @@ async def run_one(client: AsyncOpenAI, model: str, max_steps: int, q: dict, kind
     return row
 
 
-async def run_all(questions: list[tuple[str, dict]], concurrency: int) -> list[dict]:
+async def run_all(questions: list[tuple[str, dict]], concurrency: int, agent: str = "single") -> list[dict]:
     s = get_settings()
     client = AsyncOpenAI(api_key=s.deepseek_api_key, base_url=s.deepseek_base_url)
     sem = asyncio.Semaphore(concurrency)  # 同时最多跑几道题（RAG 服务是单进程，别开太大）
@@ -143,9 +176,9 @@ async def run_all(questions: list[tuple[str, dict]], concurrency: int) -> list[d
     async def guarded(kind: str, q: dict) -> dict:
         nonlocal done
         async with sem:
-            row = await run_one(client, s.deepseek_model, s.max_agent_steps, q, kind)
+            row = await run_one(client, s.deepseek_model, s.max_agent_steps, q, kind, agent)
         done += 1
-        flag = "崩了" if "error" in row else f"{row['latency_ms'] / 1000:.1f}s"
+        flag = "崩了" if "error" in row else f"{row['latency_ms'] / 1000:.1f}s {row.get('route', '')}"
         print(f"[{done}/{len(questions)}] {row['id']} {flag}", flush=True)
         return row
 
@@ -180,6 +213,10 @@ def summarize(rows: list[dict]) -> dict:
     rag = [r for r in rows if r["kind"] == "rag"]
     tools = [r for r in rows if r["kind"] == "tools"]
     out: dict = {"rag": {}, "tools": {}}
+    if any("route" in r for r in rows):  # D10：两条路各走了几道
+        out["routes"] = {
+            kind: dict(Counter(r["route"] for r in rs if "route" in r)) for kind, rs in (("rag", rag), ("tools", tools)) if rs
+        }
 
     groups: dict[str, list[dict]] = defaultdict(list)
     for r in rag:
@@ -224,6 +261,8 @@ def print_summary(s: dict) -> None:
     for name, v in s["tools"].items():
         print(f"{name:<14}{v['n']:>4}{fmt(v['recall']):>7}{fmt(v['no_extra']):>7}{fmt(v['exact']):>7}{fmt(v['no_call']):>8}"
               f"{fmt(v['avg_steps'], '.2f'):>6}{fmt(v['p50_s'], '.1f'):>7}{fmt(v['avg_cost_usd'], '.4f'):>9}")
+    if s.get("routes"):
+        print("\n【路由】" + "，".join(f"{kind} {r}" for kind, r in s["routes"].items()))
     crashed = sum(v["crashed"] for k, v in {**s["rag"], **s["tools"]}.items() if k == "all")
     if crashed:
         print(f"\n注意：有 {crashed} 道题运行时崩了（见结果文件里的 error），没有计入正确率和开销。")
@@ -234,6 +273,7 @@ def main() -> None:
     ap.add_argument("--name", default="baseline-run1", help="结果文件名 eval/results/<name>.json")
     ap.add_argument("--limit", type=int, default=0, help="每套题只跑前 N 道（试跑用）")
     ap.add_argument("--only", choices=["rag", "tools"], help="只跑一套")
+    ap.add_argument("--agent", choices=["single", "research"], default="single", help="单 Agent，还是带路由的多 Agent（D10）")
     ap.add_argument("--concurrency", type=int, default=4)
     ap.add_argument("--show", metavar="NAME", help="不跑，只汇总已有的结果文件")
     args = ap.parse_args()
@@ -252,9 +292,11 @@ def main() -> None:
 
     s = get_settings()
     t0 = time.perf_counter()
-    rows = asyncio.run(run_all(questions, args.concurrency))
+    rows = asyncio.run(run_all(questions, args.concurrency, args.agent))
     summary = summarize(rows)
     config = {
+        "agent": args.agent,  # D10 之前的结果没有这个字段，都是 single
+        "planner_prompt_version": PLANNER_PROMPT_VERSION if args.agent == "research" else None,
         "model": s.deepseek_model,
         "max_steps": s.max_agent_steps,
         "prompt_version": SYSTEM_PROMPT_VERSION,  # D9：D8 的两遍基线没有这个字段，它们是 p0
