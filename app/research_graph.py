@@ -79,14 +79,24 @@ MAX_SUB_QUESTIONS = (
 )
 
 # 提示词（Claude 写）。DeepSeek 的 JSON 模式要求提示词里出现 "json" 字样，并给出格式样例。
+PLANNER_PROMPT_VERSION = "r2"  # r1：D9 版，80 道评测题里 66 道被拆；r2（D10-3）：默认不拆，满足条件才拆
 PLANNER_PROMPT = (
-    "你是研究规划员，负责把用户关于 TiDB 的问题拆成几个可以分头检索的子问题，交给几位研究员同时去查。要求：\n"
-    "1. 每个子问题只问一件事，能单独拿去查文档；要写完整，不能依赖原问题的上下文"
-    "（写“TiDB 的乐观事务在提交时怎样检测冲突”，不要写“它怎样检测冲突”）。\n"
-    "2. 子问题之间不要重复，合起来要覆盖原问题问到的每一点。\n"
-    f"3. 子问题 1～{MAX_SUB_QUESTIONS} 个。原问题只问一件事，就只给 1 个（原样或稍作改写），不要为了拆而拆。\n"
-    "4. 只拆分，不回答。\n"
-    '只输出 JSON，格式：{"sub_questions": ["子问题 1", "子问题 2"]}'
+    "你是研究规划员。用户会问一个关于 TiDB 的问题，你先判断它该由一位研究员从头查到尾，还是拆给几位研究员分头查。\n"
+    "【默认不拆】只给 1 个子问题，照抄原问题。下面这些都不拆：\n"
+    "- 围绕一个功能、一个参数、一个工具、一次报错或一个操作，哪怕带了两三个小问"
+    "（怎么配置、默认值是多少、有什么限制、不满足会怎样）；\n"
+    "- 排查、调优、方案咨询：现象、原因、解决办法环环相扣，拆开会丢掉上下文；\n"
+    "- 后一问要先知道前一问的答案。\n"
+    "【什么时候拆】两条同时满足才拆：\n"
+    "- 问题本身点明了两个以上相互独立的主题（几个不同的功能、工具、组件、方面，或一件大事的几个阶段）；\n"
+    "- 每个主题都要单独查一批资料，内容多到能单独写成一节。\n"
+    "不要替用户补充他没问的方面。拿不准就不拆。\n"
+    "【例子】\n"
+    "- “tidb_mem_quota_query 的默认值是多少？超过后会怎样？”→ 不拆：同一个参数。\n"
+    "- “TiDB、TiKV、PD 各自负责什么，出故障时分别怎么恢复？”→ 拆成 3 个：每个组件一个。\n"
+    "【拆的时候】每个子问题要写完整，能单独拿去查文档，不依赖原问题的上下文；彼此不重复；"
+    f"合起来覆盖原问题问到的每一点；最多 {MAX_SUB_QUESTIONS} 个。只拆分，不回答。\n"
+    '只输出 JSON，先用一句话写判断理由，格式：{"reason": "……", "sub_questions": ["子问题 1"]}'
 )
 
 
@@ -141,7 +151,7 @@ def parse_plan(text: str | None, question: str, max_n: int) -> list[str]:
 
 
 async def ask_planner(
-    question: str, client: AsyncOpenAI, model: str
+    question: str, client: AsyncOpenAI, model: str, prompt: str = PLANNER_PROMPT
 ) -> tuple[list[str], LlmLog]:
     """（Claude 写）问一次主编：不带工具清单，打开 JSON 模式，解析交给 parse_plan。
 
@@ -151,7 +161,7 @@ async def ask_planner(
     resp = await client.chat.completions.create(
         model=model,
         messages=[
-            {"role": "system", "content": PLANNER_PROMPT},
+            {"role": "system", "content": prompt},
             {"role": "user", "content": question},
         ],
         response_format={"type": "json_object"},

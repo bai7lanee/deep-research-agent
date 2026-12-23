@@ -1,0 +1,26 @@
+{"id": "v2-0012", "type": "simple", "question": "使用 Drizzle 和 TiDB Cloud serverless driver 创建边缘函数时，需要先完成哪些操作？", "expect": "single"}
+{"id": "v2-0557", "type": "multi", "question": "使用 DM 从 Amazon Aurora 迁移到 TiDB 时，启动任务前应如何检查配置？若源库换成阿里云 RDS 或华为云 RDS，DM 的兼容性分别怎样？", "expect": "single"}
+{"id": "v2-0489", "type": "multi", "question": "为 Flink 集成 Kafka 创建 TiCDC changefeed 时，配置文件需要设置什么分发规则？与普通同步数据到 Kafka 的 changefeed 创建命令相比，sink-uri 中通常还会配置哪些参数？", "expect": "single"}
+{"id": "v2-0736", "type": "real", "question": "在全备快照中不存在目标表、且该表在日志备份窗口内创建时，对同一 restored-ts 重复执行 br restore point --filter，为什么会在集群中积累同名表？官方文档对此如何说明？", "expect": "single"}
+{"id": "v2-0508", "type": "multi", "question": "在悲观事务中使用 SAVEPOINT 时，对 tidb_constraint_check_in_place_pessimistic 有什么要求？如果只想让当前会话调整这个系统变量，应使用什么作用域和语句？", "expect": "single"}
+{"id": "v2-0716", "type": "real", "question": "原来 MySQL 的 READ-COMMITTED 隔离级别下，通过 FOR UPDATE 实现简单扣库存。迁移到 TiDB 后出现乐观锁冲突或死锁，应该如何调整应用？", "expect": "single"}
+{"id": "v2-0706", "type": "real", "question": "TiDB 的统计信息自动收集时机是什么时候，手动ANALYZE TABLE后依旧走错索引该怎么修复？", "expect": "single"}
+{"id": "v2-0495", "type": "multi", "question": "在 TiDB 中只想让某一条 INSERT、UPDATE 或 DELETE 使用 Pipelined DML，Hint 应如何写？若同一条语句还要加多个优化器 Hint，语法及出错或放错位置后的表现是什么？", "expect": "single"}
+{"id": "v2-0673", "type": "real", "question": "加了一层 select 后排序就没有效果了，是新版本都有这个问题吗？", "expect": "single"}
+{"id": "v2-0537", "type": "multi", "question": "TiProxy 中基于状态和基于健康度的负载均衡，每秒迁移连接数怎么配置？默认值 0 是什么含义？这两种策略在默认负载均衡策略优先级中分别排第几？", "expect": "single"}
+{"id": "route-wide-2", "type": "wide", "question": "想把 TiDB 从 6.5 升级到 8.5，升级前要检查什么、有哪几种升级方式、升级后要验证什么？", "expect": "team"}
+{"id": "route-wide-1", "type": "wide", "question": "TiFlash 和 TiKV 有什么区别？分别适合什么查询，怎么部署和同步数据，使用时有哪些限制？", "expect": "team"}
+{"id": "v2-0725", "type": "real", "question": "有一个按天分区的单表（340+分区、约9亿条、400G），需要把半年前的数据挪到同库一模一样的备份表。试过 BR 无法直接恢复到备份表，AI 建议用 Dumpling + Lightning 导出，想请教该方案可行性和注意事项，或有没更好的办法。", "expect": "either", "note": "两条路都说得通：方案对比 + 注意事项"}
+{"id": "v2-0669", "type": "real", "question": "TiDB 有没有类似回收站功能？如果想要误删除数据，有没有好的办法快速恢复？", "expect": "either", "note": "一个主题，但恢复手段分散在几篇文档"}
+{"id": "v2-0540", "type": "multi", "question": "DM 里从哪个版本开始可以把 Binlog 事件过滤放到上游数据库配置文件里？这个上游配置文件一般还包含哪些连接和 relay 相关配置项？", "expect": "single"}
+{"id": "route-wide-3", "type": "wide", "question": "TiDB 的权限和安全体系包括哪些方面？用户权限、传输加密、数据加密、审计分别怎么做？", "expect": "team"}
+{"id": "v2-0125", "type": "simple", "question": "TiDB 中使用自增 ID 时，怎样通过分区表缓解写入热点？", "expect": "single"}
+{"id": "route-wide-4", "type": "wide", "question": "TiCDC、DM、Lightning、Dumpling 分别是做什么的？各适合什么场景，应该怎么选？", "expect": "team"}
+{"id": "v2-0140", "type": "simple", "question": "切换 DM-worker 到上游另一个 MySQL 实例时，需要满足哪些条件和限制？", "expect": "single"}
+{"id": "v2-0703", "type": "real", "question": "5.4 版本乐观锁正常，升级 7.1 后同并发场景锁超时激增，悲观锁也无法彻底解决，高并发更新频繁触发 1205，请问该从哪些参数、事务策略入手调优？", "expect": "either", "note": "排查类，但参数和事务策略可以分头查"}
+{"id": "v2-0705", "type": "real", "question": "升级 TiDB 版本后，JDBC 调用 SQL 出现结果集拉取阻塞，pipeline_queue_wait 等等待耗时高，除 JDBC 驱动参数外，可调整哪些会话及集群参数优化该问题？", "expect": "single"}
+{"id": "v2-0021", "type": "simple", "question": "TiDB 的 mysql 库中，统计信息相关系统表主要记录哪些内容？", "expect": "single"}
+{"id": "route-wide-5", "type": "wide", "question": "部署 TiDB 生产集群之前，服务器硬件、操作系统、网络端口、磁盘分别要怎么规划和检查？", "expect": "team"}
+{"id": "route-wide-6", "type": "wide", "question": "TiDB 的监控和告警体系由哪些部分组成？Dashboard、Prometheus、Grafana、Alertmanager 各负责什么，日常要重点看哪些指标？", "expect": "team"}
+{"id": "route-wide-7", "type": "wide", "question": "多个业务共用一套 TiDB 集群，在计算资源、存储位置、访问权限三方面分别有哪些隔离手段？", "expect": "team"}
+{"id": "route-wide-8", "type": "wide", "question": "TiDB 中的聚簇索引、表达式索引、多值索引、全局索引分别是什么，各适合什么场景、有什么限制？", "expect": "team"}

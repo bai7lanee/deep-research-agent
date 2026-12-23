@@ -1,41 +1,66 @@
-"""D10-3（脚手架，Claude 写）：只问主编，看 80 道评测题各走哪条路。不查资料、不用开检索服务。
+"""D10-3（脚手架，Claude 写）：只问主编，看每道题走哪条路。不查资料、不用开检索服务。
 
-    uv run python -m eval.route_check                 # 80 道，每道问 1 次主编
-    uv run python -m eval.route_check --limit 5       # 先试 5 道
+    uv run python -m eval.route_check                    # 练习题 26 道 × 2 遍，r2 提示词，和标准答案比
+    uv run python -m eval.route_check --prompt r1        # 同样的题，用旧提示词（对照）
+    uv run python -m eval.route_check --set eval --repeat 1   # 80 道评测题，只看比例
 
-只观察，不拿它来调主编的提示词：这 80 道是评测题，照着它调，D10-4 的分数就不可信了。
-结果存在 eval/results/route-check.json。
+两套题分工：
+  练习题 questions-route.jsonl：调提示词用。18 道抽自开发集里没用过的题，8 道宽题是新写的。
+      expect 由 Claude 标：team = 该进编辑部，single = 该走单 Agent，either = 两条路都行（不计分）
+  评测题 questions-rag.jsonl：只观察，不照着它改提示词，否则 D10-4 的分数不可信
+
+练习题的过关标准（2026-12-23，跑 r2 之前定）：两遍都满足
+  该进编辑部的 8 道，至少 7 道进了；该走单 Agent 的 15 道，至少 14 道没进
 """
 
 import argparse
 import asyncio
 import json
-import time
 from collections import Counter, defaultdict
 
 from openai import AsyncOpenAI
 
 from app.config import get_settings
-from app.research_graph import ask_planner
+from app.research_graph import MAX_SUB_QUESTIONS, PLANNER_PROMPT, ask_planner
 from eval.metrics import cost
-from eval.run_agent_eval import PRICE, RAG_QUESTIONS, RESULTS_DIR, load_jsonl
+from eval.run_agent_eval import EVAL_DIR, PRICE, RAG_QUESTIONS, RESULTS_DIR, load_jsonl
+
+SETS = {"practice": EVAL_DIR / "questions-route.jsonl", "eval": RAG_QUESTIONS}
+MIN_TEAM, MIN_SINGLE = 7, 14  # 过关标准
+
+# 旧提示词（D9），留着做对照
+PLANNER_R1 = (
+    "你是研究规划员，负责把用户关于 TiDB 的问题拆成几个可以分头检索的子问题，交给几位研究员同时去查。要求：\n"
+    "1. 每个子问题只问一件事，能单独拿去查文档；要写完整，不能依赖原问题的上下文"
+    "（写“TiDB 的乐观事务在提交时怎样检测冲突”，不要写“它怎样检测冲突”）。\n"
+    "2. 子问题之间不要重复，合起来要覆盖原问题问到的每一点。\n"
+    f"3. 子问题 1～{MAX_SUB_QUESTIONS} 个。原问题只问一件事，就只给 1 个（原样或稍作改写），不要为了拆而拆。\n"
+    "4. 只拆分，不回答。\n"
+    '只输出 JSON，格式：{"sub_questions": ["子问题 1", "子问题 2"]}'
+)
+PROMPTS = {"r1": PLANNER_R1, "r2": PLANNER_PROMPT}
 
 
-async def check_all(questions: list[dict], concurrency: int) -> list[dict]:
+async def check_all(questions: list[dict], prompt: str, concurrency: int) -> list[dict]:
     s = get_settings()
     client = AsyncOpenAI(api_key=s.deepseek_api_key, base_url=s.deepseek_base_url)
     sem = asyncio.Semaphore(concurrency)
 
     async def one(q: dict) -> dict:
         async with sem:
-            row = {"id": q["id"], "type": q["type"], "question": q["question"]}
+            row = {k: q[k] for k in ("id", "type", "question", "expect") if k in q}
             try:
-                subs, log = await ask_planner(q["question"], client, s.deepseek_model)
+                subs, log = await ask_planner(q["question"], client, s.deepseek_model, prompt)
             except Exception as e:
                 return row | {"error": type(e).__name__}
             return row | {"sub_questions": subs, "ms": log.duration_ms, "cost": cost(log, PRICE)}
 
     return await asyncio.gather(*(one(q) for q in questions))
+
+
+def route_of(row: dict) -> str:
+    """和 research_graph 的 dispatch 同一个规则：1 个走单 Agent，2 个以上进编辑部。"""
+    return "team" if len(row["sub_questions"]) >= 2 else "single"
 
 
 def print_table(rows: list[dict]) -> None:
@@ -56,21 +81,47 @@ def print_table(rows: list[dict]) -> None:
         print(f"出错 {len(rows) - len(ok)} 道：{Counter(r['error'] for r in rows if 'error' in r)}")
 
 
+def score(rows: list[dict]) -> dict:
+    """和标准答案比。出错的题算没判对；either 不计分。"""
+    out = {}
+    for want in ("team", "single"):
+        group = [r for r in rows if r.get("expect") == want]
+        wrong = [r for r in group if "error" in r or route_of(r) != want]
+        out[want] = {"n": len(group), "right": len(group) - len(wrong), "wrong": wrong}
+    out["passed"] = out["team"]["right"] >= MIN_TEAM and out["single"]["right"] >= MIN_SINGLE
+    return out
+
+
+def print_score(rows: list[dict]) -> None:
+    s = score(rows)
+    print(f"\n该进编辑部：{s['team']['right']}/{s['team']['n']} 判对（标准 ≥ {MIN_TEAM}）")
+    print(f"该走单 Agent：{s['single']['right']}/{s['single']['n']} 判对（标准 ≥ {MIN_SINGLE}）")
+    print("过关" if s["passed"] else "没过关")
+    for want in ("team", "single"):
+        for r in s[want]["wrong"]:
+            got = r.get("error") or f"拆成 {len(r['sub_questions'])} 个"
+            print(f"  判错 应为 {want}，{got}：{r['question'][:60]}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--set", choices=list(SETS), default="practice")
+    ap.add_argument("--prompt", choices=list(PROMPTS), default="r2")
+    ap.add_argument("--repeat", type=int, default=2, help="跑几遍：LLM 每次判断可能不同")
     ap.add_argument("--limit", type=int, default=0, help="只问前 N 道")
     ap.add_argument("--concurrency", type=int, default=8)
     args = ap.parse_args()
-    questions = load_jsonl(RAG_QUESTIONS)
+    questions = load_jsonl(SETS[args.set])
     if args.limit:
         questions = questions[: args.limit]
-    start = time.perf_counter()
-    rows = asyncio.run(check_all(questions, args.concurrency))
-    print_table(rows)
-    print(f"用时 {time.perf_counter() - start:.0f} s")
-    out = RESULTS_DIR / "route-check.json"
-    out.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"逐题结果：{out}")
+    for i in range(1, args.repeat + 1):
+        print(f"\n════ {args.set} 题，提示词 {args.prompt}，第 {i} 遍 ════")
+        rows = asyncio.run(check_all(questions, PROMPTS[args.prompt], args.concurrency))
+        print_table(rows)
+        if args.set == "practice":
+            print_score(rows)
+        out = RESULTS_DIR / f"route-{args.set}-{args.prompt}-run{i}.json"
+        out.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":
