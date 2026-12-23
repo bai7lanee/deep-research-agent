@@ -718,6 +718,9 @@ async def _main() -> None:
         )
     print("\n── 报告 ──")
     print(final["report"])
+    # 资料卡原文：报告写错时，用来分清是记者查错了，还是 Writer 自己加的
+    print("\n── 资料卡原文 ──")
+    print(render_report(final["findings"]))
     rows = [_stats("多 Agent", wall, final["llm_logs"], final["tool_logs"])]
     _print_by_node(wall, final["llm_logs"])
 
