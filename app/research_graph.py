@@ -14,6 +14,7 @@
     第 2 步 ✅：dispatch（Send 派单）+ researcher（复用单 Agent 图）+ 连线（你写）；派工单、记者的问题模板（Claude 写）
     第 3 步 ✅：render_report + 连线（你写）；join 工位、试跑脚本（Claude 写）
     D10-1 ✅：extract_sources（你写）；记者改交资料卡 RESEARCHER_TEMPLATE（Claude 写）
+    D10-2（现在）：number_sources、check_citations（你写）；cite_card、Writer（Claude 写）
 
 测试：    uv run pytest tests/test_research_graph.py -x
 真实试跑：uv run python -m app.research_graph                # 默认题：TiDB 和 MySQL 三方面的区别
@@ -226,6 +227,82 @@ def extract_sources(tool_logs: dict[str, ToolLog]) -> list[str]:
             if source and source not in sources:
                 sources.append(source)
     return sources
+
+
+# ═══════════════════════ 第 2.56 部分：全局引用编号（D10-2） ═══════════════════════
+
+
+# 正文里的引用编号 [3]：findall 只返回括号里的数字，而且是【字符串】"3"。
+# 前面紧跟 $ 的不算（JSON 路径 $[0] 不是引用）
+CITATION = re.compile(r"(?<!\$)\[(\d+)\]")
+
+
+def number_sources(sources: list[str]) -> dict[str, int]:
+    """（D10-2 ✅ 你写的）给每个出处发一个全局编号，从 1 开始，按列表顺序。
+
+    sources 是 extract_sources 的结果（已经去重、保持第一次出现的顺序）。
+
+    例子：
+      ["B.md", "A.md", "https://x"]  → {"B.md": 1, "A.md": 2, "https://x": 3}
+      []                             → {}
+
+    提示：
+      - 要同时拿到"第几个"和"是哪个"，而且从 1 数起：dispatch 里你用过那个内置函数
+      - 往字典里放一项：字典[key] = value。想想这里谁当 key、谁当 value
+        （后面要拿着出处 "A.md" 去查它是几号）
+    """
+    return {source: number for number, source in enumerate(sources, start=1)}
+
+
+def check_citations(report: str, n_sources: int) -> list[int]:
+    """（D10-2 ✅ 你写的）找出报告里越界的引用编号。总表有 n_sources 条，合法编号是 1～n_sources。
+
+    规矩：
+      ① 用上面的常量 CITATION 找出正文里所有编号
+      ② 小于 1 或大于 n_sources 的是越界（总表从 1 编起，所以 [0] 也算）
+      ③ 返回越界的编号（int），去重，保持第一次出现的顺序；都合法 → 返回 []
+
+    例子（总表 3 条）：
+      "默认是悲观事务 [1]，没有间隙锁 [2][5]，详见 [0]。"  → [5, 0]
+
+    提示：
+      - findall 返回的是字符串列表 ["1", "2", "5", "0"]，字符串不能和数字比大小，要先转成什么？
+      - 去重保持顺序：和 extract_sources 同一个套路
+    """
+    invalid: list[int] = []
+    for raw in CITATION.findall(report):
+        number = int(raw)
+        if number not in invalid and (number < 1 or number > n_sources):
+            invalid.append(number)
+    return invalid
+
+
+# 以下 Claude 写：把资料卡里的"（出处：路径；网址）"换成全局编号
+
+UNVERIFIED = "（出处未核实）"  # 资料卡写了出处，但总表（工具日志）里没有
+CARD_SOURCE = re.compile(r"（出处[：:]([^）\n]*)）|\(出处[：:]([^)\n]*)\)")
+
+
+def cite_card(card: str, numbers: dict[str, int]) -> str:
+    """把一份资料卡里的出处换成全局编号，Writer 只看得到换好的版本。
+
+      "- 没有间隙锁（出处：A.md；B.md）"  → "- 没有间隙锁 [1][2]"
+      几个出处里有一部分不在总表          → 只留在总表里的那些编号
+      一个都不在总表                      → "- …… （出处未核实）"：要点留着，但 Writer 知道它没有依据
+
+    换之前先删掉记者自己写的 [n]：那是某一次工具调用里的局部编号，留着会被当成全局编号，指到别的文档上。
+    """
+
+    def to_numbers(match: re.Match) -> str:
+        raw = match.group(1) or match.group(2) or ""
+        # 照抄时常见的小出入：两边的空白、反引号，路径开头多一个 /
+        names = [
+            part.strip(" `").removeprefix("/") for part in re.split(r"[；;、]", raw)
+        ]
+        found = sorted({numbers[name] for name in names if name in numbers})
+        return " " + "".join(f"[{n}]" for n in found) if found else UNVERIFIED
+
+    return CARD_SOURCE.sub(to_numbers, CITATION.sub("", card))
 
 
 # ═══════════════════════ 第 2.6 部分：拼报告（第 3 步） ═══════════════════════

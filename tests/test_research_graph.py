@@ -8,6 +8,10 @@
 D10-1：资料卡模板、extract_sources（从工具日志抽出处）
 
     uv run pytest tests/test_research_graph.py -x -k sources     # 只跑 D10-1 的
+
+D10-2：全局编号、越界检查、资料卡换编号
+
+    uv run pytest tests/test_research_graph.py -x -k "number or check"     # 只跑你写的两个
 """
 
 import asyncio
@@ -27,7 +31,11 @@ from app.research_graph import (
     render_report,
     researcher_question,
     RESEARCHER_TEMPLATE,
+    UNVERIFIED,
+    check_citations,
+    cite_card,
     extract_sources,
+    number_sources,
 )
 from tests.test_agent_core import FakeClient, note, reply
 
@@ -465,3 +473,79 @@ def test_sources_drop_blank():
 
 def test_sources_empty():
     assert extract_sources({}) == []
+
+
+# ─────────────── D10-2 · 第 1 关：number_sources ───────────────
+
+
+def test_number_from_one_in_order():
+    got = number_sources(["B.md", "A.md", "https://x"])
+    assert got == {"B.md": 1, "A.md": 2, "https://x": 3}, "从 1 开始，按列表顺序；出处当 key，编号当 value"
+
+
+def test_number_empty():
+    assert number_sources([]) == {}
+
+
+# ─────────────── D10-2 · 第 2 关：check_citations ───────────────
+
+
+def test_check_example_from_lesson():
+    report = "默认是悲观事务 [1]，没有间隙锁 [2][5]，详见 [0]。"
+    assert check_citations(report, 3) == [5, 0], "越界的是 [5] 和 [0]，返回 int，按出现顺序"
+
+
+def test_check_all_valid():
+    assert check_citations("甲 [1]，乙 [2][3]", 3) == [], "边界 [1] 和 [3] 都合法"
+
+
+def test_check_dedup():
+    assert check_citations("甲 [7]，乙 [4]，丙 [7]", 3) == [7, 4], "同一个越界编号只报一次"
+
+
+def test_check_two_digits():
+    assert check_citations("甲 [10]，乙 [12]", 11) == [12], "按数字比，不是按字符串比"
+
+
+def test_check_no_citations():
+    assert check_citations("没有引用的报告", 3) == []
+
+
+def test_check_no_sources():
+    assert check_citations("甲 [1]", 0) == [1], "总表是空的，任何编号都越界"
+
+
+def test_check_ignores_json_path():
+    assert check_citations("取数组第一项用 $[0]", 3) == [], "$[0] 是 JSON 路径，不是引用"
+
+
+# ─────────────── D10-2 · 第 3 关：cite_card（Claude 写） ───────────────
+
+NUMBERS = {"A.md": 1, "br/B.md": 2, "https://x.com/a": 3}
+
+
+def test_card_replaces_sources():
+    card = "- 默认是悲观事务（出处：A.md）\n- 没有间隙锁（出处：br/B.md；A.md）\n- MySQL 有间隙锁（出处：https://x.com/a）"
+    assert cite_card(card, NUMBERS) == "- 默认是悲观事务 [1]\n- 没有间隙锁 [1][2]\n- MySQL 有间隙锁 [3]"
+
+
+def test_card_unknown_source_marked():
+    assert cite_card("- 某事实（出处：C.md）", NUMBERS) == f"- 某事实{UNVERIFIED}"
+
+
+def test_card_partly_unknown_keeps_known():
+    assert cite_card("- 某事实（出处：C.md；A.md）", NUMBERS) == "- 某事实 [1]"
+
+
+def test_card_drops_local_numbers():
+    """记者不听话写了局部编号 [2]：不能留，否则会被当成全局的 2 号。"""
+    assert cite_card("- 某事实[2]（出处：A.md）", NUMBERS) == "- 某事实 [1]"
+
+
+def test_card_tolerates_small_differences():
+    assert cite_card("- 甲（出处: `/A.md` ）\n- 乙(出处：br/B.md)", NUMBERS) == "- 甲 [1]\n- 乙 [2]"
+
+
+def test_card_without_source_untouched():
+    line = "- 官方文档中没有找到相关说明"
+    assert cite_card(line, NUMBERS) == line
