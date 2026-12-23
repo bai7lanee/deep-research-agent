@@ -332,7 +332,7 @@ def check_citations(report: str, n_sources: int) -> list[int]:
 
 UNVERIFIED = "（出处未核实）"  # 资料卡写了出处，但总表（工具日志）里没有
 # 出处里的一个网址或文档路径。直接把它们挑出来，旁边多写的字（"网址："、"MySQL 手册 "、小节名）不影响
-SOURCE_NAME = re.compile(r"https?://[^\s；;、，`）]+|[\w./-]+\.md")
+SOURCE_NAME = re.compile(r"https?://[^\s；;、，`）]+|[A-Za-z0-9_./-]+\.md")
 CARD_SOURCE = re.compile(r"（出处[：:]([^）\n]*)）|\(出处[：:]([^)\n]*)\)")
 
 
@@ -348,7 +348,7 @@ def cite_card(card: str, numbers: dict[str, int]) -> str:
 
     def to_numbers(match: re.Match) -> str:
         raw = match.group(1) or match.group(2) or ""
-        names = [name.removeprefix("/") for name in SOURCE_NAME.findall(raw)]
+        names = [n.rstrip(",.").removeprefix("/") for n in SOURCE_NAME.findall(raw)]
         found = sorted({numbers[name] for name in names if name in numbers})
         return " " + "".join(f"[{n}]" for n in found) if found else UNVERIFIED
 

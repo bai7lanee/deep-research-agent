@@ -574,6 +574,7 @@ def test_card_tolerates_extra_words():
     """出处里多写了书名、小节名，照样能认出网址和路径。"""
     card = "- 甲（出处：MySQL 官方手册 https://x.com/a）\n- 乙（出处：br/B.md 隔离级别；A.md，https://x.com/a）"
     assert cite_card(card, NUMBERS) == "- 甲 [3]\n- 乙 [1][2][3]"
+    assert cite_card("- 丙（出处：文档A.md, https://x.com/a, br/B.md）", NUMBERS) == "- 丙 [1][2][3]"
 
 
 def test_card_without_source_untouched():
