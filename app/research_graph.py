@@ -2,19 +2,19 @@
 
     编辑部：
                             ┌──→ researcher（子问题 1）──┐
-    START → planner ──Send──┼──→ researcher（子问题 2）──┼──→ join → END
+    START → planner ──Send──┼──→ researcher（子问题 2）──┼──→ writer → END
                             └──→ researcher（子问题 3）──┘
 
     planner     主编：问一次 LLM（不带工具），把问题拆成 1～MAX_SUB_QUESTIONS 个子问题
     researcher  记者：一张派工单一份，并行跑；内部就是 D5 的单 Agent 图（子图），用自己的托盘
-    join        占位：把各份 findings 拼起来；D10 换成 Writer（带引用的报告）
+    writer      撰稿人（D10-2，替换了 D9 的 join）：资料卡换全局编号 → 问 LLM 写报告 → 代码查编号、附来源表
 
 分步做（一次一步）：
     第 1 步 ✅：ResearchState、parse_plan（你写）；planner 工位、连线（Claude 写）
     第 2 步 ✅：dispatch（Send 派单）+ researcher（复用单 Agent 图）+ 连线（你写）；派工单、记者的问题模板（Claude 写）
     第 3 步 ✅：render_report + 连线（你写）；join 工位、试跑脚本（Claude 写）
     D10-1 ✅：extract_sources（你写）；记者改交资料卡 RESEARCHER_TEMPLATE（Claude 写）
-    D10-2（现在）：number_sources、check_citations（你写）；cite_card、Writer（Claude 写）
+    D10-2（现在）：number_sources、check_citations（你写）✅；cite_card、Writer 工位（Claude 写）✅；内容核对（待做）
 
 测试：    uv run pytest tests/test_research_graph.py -x
 真实试跑：uv run python -m app.research_graph                # 默认题：TiDB 和 MySQL 三方面的区别
@@ -32,7 +32,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send  # noqa: F401  第 2 步 dispatch 要用
 from openai import AsyncOpenAI
 
-from app.agent_core import LlmLog, ToolLog, make_llm_log  # noqa: F401  ResearchState 里要用 LlmLog、ToolLog
+from app.agent_core import FALLBACK_NOTE, LlmLog, ToolLog, make_llm_log
 from app.graph_agent import build_graph, initial_state, recursion_limit  # noqa: F401  第 2 步：记者 = 单 Agent 子图
 
 
@@ -45,7 +45,7 @@ class ResearchState(TypedDict):
       question       原问题（str）
       sub_questions  主编拆出来的子问题（list[str]）
       findings       记者交回来的发现（list[dict]，一个记者一份，字典长什么样第 2 步再定）
-      report         最终交给用户的文字（str）：第 3 步由 join 拼，D10 由 Writer 写
+      report         最终交给用户的文字（str）：D10 起由 writer 工位写
       tool_logs      所有记者的工具日志（dict[str, ToolLog]，key 是纸条编号）
       llm_logs       每问一次 LLM 一张记账单（list[LlmLog]）：主编 1 张 + 每个记者若干张
 
@@ -341,6 +341,72 @@ def render_report(findings: list[Finding]) -> str:
     return "\n\n".join(data)
 
 
+# ═══════════════════════ 第 2.7 部分：撰稿人 Writer（D10-2，Claude 写） ═══════════════════════
+
+
+WRITER_PROMPT = (
+    "你是 TiDB 技术报告的撰稿人。几位研究员已经分头查好资料，交来了资料卡；你把它们写成一份回答用户原问题的报告。"
+    "用户最怕拿到错误的答案。要求：\n"
+    "1. 只依据资料卡写，不要补充资料卡里没有的事实。\n"
+    "2. 资料卡里的 [1]、[2] 是全局引用编号，由系统分配。每个事实后面照抄它在资料卡里的编号；"
+    "不要自己编号、不要改编号。\n"
+    "3. 标了“（出处未核实）”的要点没有依据：不要写成确定的结论；不写会漏掉重要内容时，保留“（出处未核实）”字样。\n"
+    "4. 资料卡里写明“官方文档中没有找到”的，报告里也要说明；来源是网络的内容（见“来源类型”），写明来自网络、不是官方文档。\n"
+    "5. 围绕原问题组织结构，不必按子问题的顺序；不同资料卡重复的内容合并，互相矛盾的地方指出来。\n"
+    "6. 开头先用两三句话直接回答原问题，再分节展开；小节标题用“## ”。"
+    "不要在末尾写参考来源列表，系统会自动附上。"
+)
+
+# 编号越界时，让 Writer 重写一次用的提示
+REWRITE_TEMPLATE = (
+    "报告里的引用编号 {invalid} 不存在，合法编号只有 1～{n}。请对照资料卡改正后，重新输出完整的报告，其他内容不变。"
+)
+
+BAD_CITATION = "（引用编号有误）"  # 重写一次还越界，就把这个编号换成这句话
+
+
+def source_kind(source: str) -> str:
+    """出处是文档路径还是网址：延续 p1 的来源规则，让读者分得清。"""
+    return "网络" if source.startswith(("http://", "https://")) else "TiDB 文档"
+
+
+def writer_input(question: str, cards: list[Finding], numbers: dict[str, int]) -> str:
+    """Writer 收到的 user 消息：原问题 + 换好编号的资料卡 + 哪些编号是网络来源。"""
+    web = "".join(f"[{n}]" for src, n in numbers.items() if source_kind(src) == "网络")
+    return (
+        f"用户的原问题：{question}\n\n"
+        f"来源类型：{f'{web} 来自网络，其余来自 TiDB 官方文档' if web else '全部来自 TiDB 官方文档'}\n\n"
+        f"资料卡：\n\n{render_report(cards)}"
+    )
+
+
+def mark_invalid(report: str, invalid: list[int]) -> str:
+    """把越界的编号换成 BAD_CITATION，合法的不动。"""
+    return CITATION.sub(
+        lambda m: BAD_CITATION if int(m.group(1)) in invalid else m.group(0), report
+    )
+
+
+def render_sources(report: str, numbers: dict[str, int]) -> str:
+    """报告末尾的来源表。只列正文真的引用了的；编号保持原样，所以中间可能跳号。"""
+    used = {int(raw) for raw in CITATION.findall(report)}
+    lines = [
+        f"- [{n}] {source_kind(src)}：{src}" for src, n in numbers.items() if n in used
+    ]
+    return "\n\n## 参考来源\n\n" + "\n".join(lines) if lines else ""
+
+
+def render_gaps(findings: list[Finding]) -> str:
+    """没查全的部分由代码写明，不指望 Writer 记得提（和 FALLBACK_NOTE 同一个思路）。"""
+    lines = []
+    for f in sorted(findings, key=lambda f: f["index"]):
+        if not f["ok"]:
+            lines.append(f"- 「{f['sub_question']}」没有查到资料{f['answer']}")
+        elif FALLBACK_NOTE.strip() in f["answer"]:
+            lines.append(f"- 「{f['sub_question']}」查找步数用完，资料可能不完整")
+    return "\n\n## 未查全的部分\n\n" + "\n".join(lines) if lines else ""
+
+
 # ═══════════════════════ 第 3 部分：工位和连线 ═══════════════════════
 
 
@@ -446,19 +512,83 @@ def build_research_graph(client: AsyncOpenAI, model: str, max_steps: int = 8):
             "llm_logs": final["llm_logs"],
         }
 
-    async def join_node(state: ResearchState) -> dict:
-        """（Claude 写）汇总：所有记者都交稿后（同一个超步全部结束）才运行，只运行一次。"""
-        return {"report": render_report(state["findings"])}
+    async def ask_writer(messages: list[dict], logs: list[LlmLog]) -> str:
+        """（Claude 写）问一次 Writer。账单先记进 logs，再检查内容：空回复也花了钱。"""
+        start = time.perf_counter()
+        resp = await client.chat.completions.create(model=model, messages=messages)
+        logs.append(make_llm_log("writer", resp, start))
+        text = (resp.choices[0].message.content or "").strip()
+        if not text:
+            raise ValueError("Writer 返回了空内容")
+        return text
+
+    async def writer_node(state: ResearchState) -> dict:
+        """（Claude 写）撰稿人。所有记者都交稿后（同一个超步全部结束）才运行，只运行一次。
+
+          ① 编号：工具日志 → 出处清单 → 全局编号；资料卡里的出处换成编号
+          ② 写：问一次 LLM。失败 → 原因 + 整理好编号的资料卡，不让已经查到的东西白费
+          ③ 查：编号越界 → 只重写【一次】；还越界（或重写失败）→ 换成"（引用编号有误）"
+          ④ 附：来源表、没查全的部分，都由代码写
+        """
+        findings = state["findings"]
+        numbers = number_sources(extract_sources(state["tool_logs"]))
+        cards = [
+            Finding(
+                index=f["index"],
+                sub_question=f["sub_question"],
+                answer=cite_card(f["answer"], numbers),
+                ok=f["ok"],
+            )
+            for f in findings
+        ]
+        raw_cards = render_report(cards)
+        if not any(f["ok"] for f in findings):
+            return {"report": raw_cards}  # 一份资料都没有，没什么可写的，不花这次钱
+
+        logs: list[LlmLog] = []
+        messages = [
+            {"role": "system", "content": WRITER_PROMPT},
+            {"role": "user", "content": writer_input(state["question"], cards, numbers)},
+        ]
+        try:
+            report = await ask_writer(messages, logs)
+        except Exception as e:
+            note = f"（报告撰写失败：{type(e).__name__}。以下是研究员查到的原始资料，未经整理。）"
+            return {
+                "report": f"{note}\n\n{raw_cards}{render_sources(raw_cards, numbers)}",
+                "llm_logs": logs,
+            }
+
+        invalid = check_citations(report, len(numbers))
+        if invalid:
+            hint = REWRITE_TEMPLATE.format(
+                invalid="".join(f"[{n}]" for n in invalid), n=len(numbers)
+            )
+            try:
+                report = await ask_writer(
+                    messages
+                    + [
+                        {"role": "assistant", "content": report},
+                        {"role": "user", "content": hint},
+                    ],
+                    logs,
+                )
+            except Exception:
+                pass  # 重写失败：用第一版，下面照样把越界的标出来
+            report = mark_invalid(report, check_citations(report, len(numbers)))
+
+        return {
+            "report": report + render_gaps(findings) + render_sources(report, numbers),
+            "llm_logs": logs,
+        }
 
     graph = StateGraph(ResearchState)
     graph.add_node("planner", planner_node)
     graph.add_node("researcher", researcher_node)
-    graph.add_node("join", join_node)
+    graph.add_node("writer", writer_node)
     graph.add_edge(START, "planner")
-    # 第 2 步的连线（你写的）。TODO（第 3 步，你来改）：researcher 之后不再直接到 END，
-    #   改成 researcher → join → END（对照文件开头的图）
-    graph.add_edge("researcher", "join")
-    graph.add_edge("join", END)
+    graph.add_edge("researcher", "writer")
+    graph.add_edge("writer", END)
     graph.add_conditional_edges("planner", dispatch, ["researcher"])
     return graph.compile()
 
@@ -529,7 +659,7 @@ async def _main() -> None:
     from app.config import get_settings
     from app.graph_agent import run_graph_detailed
 
-    parser = argparse.ArgumentParser(description="D9 编辑部试跑")
+    parser = argparse.ArgumentParser(description="编辑部试跑")
     parser.add_argument("question", nargs="*", help="要研究的问题，不写就用默认题")
     parser.add_argument(
         "--compare", action="store_true", help="同一道题再跑一遍单 Agent 做对比"

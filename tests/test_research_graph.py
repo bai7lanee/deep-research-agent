@@ -31,7 +31,9 @@ from app.research_graph import (
     render_report,
     researcher_question,
     RESEARCHER_TEMPLATE,
+    BAD_CITATION,
     UNVERIFIED,
+    WRITER_PROMPT,
     check_citations,
     cite_card,
     extract_sources,
@@ -125,6 +127,15 @@ def is_planner_call(kw) -> bool:
     return "response_format" in kw
 
 
+def is_writer_call(kw) -> bool:
+    """D10-2：Writer 的请求，system 消息是 WRITER_PROMPT。"""
+    return kw["messages"][0]["content"] == WRITER_PROMPT
+
+
+def is_researcher_call(kw) -> bool:
+    return not is_planner_call(kw) and not is_writer_call(kw)
+
+
 def run_planner(content):
     # 第 2 步接上记者以后，记者也会问 LLM：记者一律直接回答"答"，这几关只看主编
     fake = FakeClient(lambda n, kw: reply(content=content if is_planner_call(kw) else "答"))
@@ -176,6 +187,8 @@ def which_sub(kw) -> str:
 def research_script(n, kw):
     if is_planner_call(kw):
         return reply(content=PLAN)
+    if is_writer_call(kw):
+        return reply(content="写好的报告")
     sub = which_sub(kw)
     if kw["messages"][-1]["role"] == "user":  # 记者第一次问：写一张纸条
         return reply(tool_calls=[note("call_1", "calculator", f'{{"expression": "{SUBS[sub]}"}}')])
@@ -200,7 +213,7 @@ def by_index(findings):
 def test_research_graph_nodes():
     app = build_research_graph(FakeClient(research_script), "fake")
     nodes = set(app.get_graph().nodes) - {"__start__", "__end__"}
-    assert nodes == {"planner", "researcher", "join"}, f"工位应该是 planner、researcher、join，现在是 {nodes}"
+    assert nodes == {"planner", "researcher", "writer"}, f"工位应该是 planner、researcher、writer，现在是 {nodes}"
 
 
 # ─────────────── 第 2 步 · 第 2 关：派单（dispatch） ───────────────
@@ -208,7 +221,7 @@ def test_research_graph_nodes():
 
 def test_one_researcher_per_sub_question():
     final, fake = run_research()
-    first_asks = [c for c in fake.calls if not is_planner_call(c) and c["messages"][-1]["role"] == "user"]
+    first_asks = [c for c in fake.calls if is_researcher_call(c) and c["messages"][-1]["role"] == "user"]
     assert len(first_asks) == 3, f"3 个子问题应该派出 3 个记者，实际记者开口了 {len(first_asks)} 次"
 
 
@@ -216,7 +229,7 @@ def test_card_content_reaches_researcher():
     """记者收到的 user 消息 = researcher_question(派工单)：index 从 1 数，带原问题和自己的子问题。"""
     final, fake = run_research()
     got = sorted(c["messages"][1]["content"] for c in fake.calls
-                 if not is_planner_call(c) and c["messages"][-1]["role"] == "user")
+                 if is_researcher_call(c) and c["messages"][-1]["role"] == "user")
     expected = sorted(
         researcher_question({"index": i, "question": Q, "sub_question": s})
         for i, s in enumerate(SUBS, start=1)
@@ -299,7 +312,7 @@ def test_researchers_run_in_parallel():
 
 def test_one_researcher_fails_others_survive():
     def script(n, kw):
-        if not is_planner_call(kw) and which_sub(kw) == "子问题乙":
+        if is_researcher_call(kw) and which_sub(kw) == "子问题乙":
             raise RuntimeError("模拟 LLM 接口挂了")
         return research_script(n, kw)
 
@@ -362,20 +375,22 @@ def test_render_report_does_not_change_input():
     assert [f["index"] for f in findings] == [2, 1], "传进来的列表被排了序：它是托盘里那一份，不能动（sort 还是 sorted？）"
 
 
-# ─────────────── 第 3 步 · 第 2 关：join 接进图里 ───────────────
+# ─────────────── 第 3 步 · 第 2 关：汇总接进图里（D10-2 起由 writer 汇总） ───────────────
 
 
 def test_report_written_after_all_researchers():
-    final, _ = run_research()
-    report = final["report"]
-    assert report, "report 是空的：researcher 之后连到 join 了吗？"
-    assert report == render_report(final["findings"]), "report 应该由 join 用全部 3 份稿子拼出来"
-    assert report.index("子问题甲") < report.index("子问题乙") < report.index("子问题丙")
+    final, fake = run_research()
+    calls = [c for c in fake.calls if is_writer_call(c)]
+    assert len(calls) == 1, "Writer 等 3 个记者都交稿后只运行一次"
+    text = calls[0]["messages"][1]["content"]
+    assert Q in text
+    assert text.index("子问题甲的答案") < text.index("子问题乙的答案") < text.index("子问题丙的答案")
+    assert final["report"] == "写好的报告"
 
 
 def test_report_includes_failed_researcher():
     def script(n, kw):
-        if not is_planner_call(kw) and which_sub(kw) == "子问题乙":
+        if is_researcher_call(kw) and which_sub(kw) == "子问题乙":
             raise RuntimeError("模拟 LLM 接口挂了")
         return research_script(n, kw)
 
@@ -549,3 +564,93 @@ def test_card_tolerates_small_differences():
 def test_card_without_source_untouched():
     line = "- 官方文档中没有找到相关说明"
     assert cite_card(line, NUMBERS) == line
+
+
+# ─────────────── D10-2 · 第 4 关：Writer 工位（Claude 写） ───────────────
+
+import app.research_graph as rg  # noqa: E402
+
+CARDS = {"子问题甲": "- 甲事实（出处：A.md）", "子问题乙": "- 乙事实（出处：A.md；https://x）", "子问题丙": "- 丙事实（出处：C.md）"}
+
+
+def run_writer(monkeypatch, writer_replies, cards=CARDS, sources=("A.md", "https://x")):
+    """跑整张图：记者直接交资料卡；出处清单固定成 sources；Writer 按 writer_replies 依次回复（异常就抛）。"""
+    monkeypatch.setattr(rg, "extract_sources", lambda logs: list(sources))
+    replies = iter(writer_replies)
+
+    def script(n, kw):
+        if is_planner_call(kw):
+            return reply(content=PLAN)
+        if is_writer_call(kw):
+            r = next(replies)
+            if isinstance(r, Exception):
+                raise r
+            return reply(content=r)
+        card = cards[which_sub(kw)]
+        if isinstance(card, Exception):
+            raise card
+        return reply(content=card)
+
+    final, fake = run_research(script)
+    return final, [c for c in fake.calls if is_writer_call(c)]
+
+
+def test_writer_sees_global_numbers(monkeypatch):
+    _, calls = run_writer(monkeypatch, ["甲 [1]"])
+    text = calls[0]["messages"][1]["content"]
+    assert "- 甲事实 [1]" in text and "- 乙事实 [1][2]" in text
+    assert f"- 丙事实{UNVERIFIED}" in text
+    assert "[2] 来自网络" in text
+    assert "（出处：" not in text
+
+
+def test_writer_source_table_only_cited(monkeypatch):
+    final, calls = run_writer(monkeypatch, ["乙 [2]"])
+    assert final["report"] == "乙 [2]\n\n## 参考来源\n\n- [2] 网络：https://x"
+    assert len(calls) == 1, "编号都合法，不重写"
+    assert [log.node for log in final["llm_logs"]].count("writer") == 1
+
+
+def test_writer_rewrites_once_and_recovers(monkeypatch):
+    final, calls = run_writer(monkeypatch, ["甲 [7]", "甲 [1]"])
+    assert len(calls) == 2
+    assert calls[1]["messages"][-2]["content"] == "甲 [7]", "重写时要让它看到自己写的第一版"
+    assert "[7]" in calls[1]["messages"][-1]["content"] and "1～2" in calls[1]["messages"][-1]["content"]
+    assert final["report"].startswith("甲 [1]") and BAD_CITATION not in final["report"]
+    assert [log.node for log in final["llm_logs"]].count("writer") == 2, "重写也要记账"
+
+
+def test_writer_still_invalid_marked_after_one_rewrite(monkeypatch):
+    final, calls = run_writer(monkeypatch, ["甲 [7]", "甲 [8]，乙 [1]"])
+    assert len(calls) == 2, "最多重写一次，不能一直重写"
+    assert final["report"].startswith(f"甲 {BAD_CITATION}，乙 [1]")
+    assert "[8]" not in final["report"]
+
+
+def test_writer_rewrite_fails_keeps_first(monkeypatch):
+    final, _ = run_writer(monkeypatch, ["甲 [7]，乙 [1]", RuntimeError("断网")])
+    assert final["report"].startswith(f"甲 {BAD_CITATION}，乙 [1]")
+
+
+@pytest.mark.parametrize("bad", [RuntimeError("断网"), None, "  "])
+def test_writer_fails_falls_back_to_cards(monkeypatch, bad):
+    final, _ = run_writer(monkeypatch, [bad])
+    report = final["report"]
+    assert report.startswith("（报告撰写失败："), "先说明失败原因"
+    assert "- 甲事实 [1]" in report and "- 乙事实 [1][2]" in report, "查到的资料不能丢"
+    assert "- [1] TiDB 文档：A.md" in report
+
+
+def test_writer_reports_gaps(monkeypatch):
+    from app.agent_core import FALLBACK_NOTE
+
+    cards = {**CARDS, "子问题乙": RuntimeError("挂了"), "子问题丙": "- 丙事实（出处：A.md）" + FALLBACK_NOTE}
+    final, _ = run_writer(monkeypatch, ["甲 [1]"], cards)
+    assert "「子问题乙」没有查到资料（检索失败：RuntimeError）" in final["report"]
+    assert "「子问题丙」查找步数用完" in final["report"]
+
+
+def test_writer_skipped_when_all_failed(monkeypatch):
+    final, calls = run_writer(monkeypatch, [], {s: RuntimeError("挂了") for s in SUBS})
+    assert calls == [], "一份资料都没有，不用问 Writer"
+    assert "（检索失败：RuntimeError）" in final["report"]
