@@ -132,6 +132,8 @@ def adapt_research(final: dict) -> tuple[AgentRun, dict]:
     if route == "team":
         numbers = number_sources(extract_sources(final["tool_logs"]))
         used = {int(n) for n in CITATION.findall(final["report"].split(SOURCES_HEADING)[0])}
+        extra["cards"] = [{"index": f["index"], "ok": f["ok"], "answer": f["answer"]} for f in final["findings"]]  # 出错时分清是谁写错的
+        extra["sources"] = numbers  # 出处 → 全局编号，没被引用的也留着
         extra["cited_texts"] = {numbers[src]: text for src, text in source_texts(final["tool_logs"]).items() if numbers[src] in used}
     return run, extra
 

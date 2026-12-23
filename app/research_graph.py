@@ -331,7 +331,8 @@ def check_citations(report: str, n_sources: int) -> list[int]:
 # 以下 Claude 写：把资料卡里的"（出处：路径；网址）"换成全局编号
 
 UNVERIFIED = "（出处未核实）"  # 资料卡写了出处，但总表（工具日志）里没有
-SOURCE_PREFIX = re.compile(r"^\s*(?:网址|来源)[：:]")
+# 出处里的一个网址或文档路径。直接把它们挑出来，旁边多写的字（"网址："、"MySQL 手册 "、小节名）不影响
+SOURCE_NAME = re.compile(r"https?://[^\s；;、，`）]+|[\w./-]+\.md")
 CARD_SOURCE = re.compile(r"（出处[：:]([^）\n]*)）|\(出处[：:]([^)\n]*)\)")
 
 
@@ -347,11 +348,7 @@ def cite_card(card: str, numbers: dict[str, int]) -> str:
 
     def to_numbers(match: re.Match) -> str:
         raw = match.group(1) or match.group(2) or ""
-        # 照抄时常见的小出入：连"网址："一起抄、两边的空白、反引号，路径开头多一个 /
-        names = [
-            SOURCE_PREFIX.sub("", part).strip(" `").removeprefix("/")
-            for part in re.split(r"[；;、]", raw)
-        ]
+        names = [name.removeprefix("/") for name in SOURCE_NAME.findall(raw)]
         found = sorted({numbers[name] for name in names if name in numbers})
         return " " + "".join(f"[{n}]" for n in found) if found else UNVERIFIED
 

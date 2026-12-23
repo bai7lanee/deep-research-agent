@@ -21,6 +21,7 @@ def test_adapt_team_keeps_cited_texts_only():
     run, extra = ev.adapt_research(tray(["a", "b"], "甲 [1]" + SOURCES_HEADING + "- [1] TiDB 文档：A.md\n- [2] 混进来的"))
     assert run.answer.startswith("甲 [1]")
     assert extra["route"] == "team" and extra["cited_texts"] == {1: "甲"}
+    assert extra["sources"] == {"A.md": 1, "B.md": 2} and extra["cards"] == []
 
 
 def test_adapt_single():
