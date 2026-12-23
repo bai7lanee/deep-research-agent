@@ -563,6 +563,12 @@ def test_card_tolerates_small_differences():
     assert cite_card("- 甲（出处: `/A.md` ）\n- 乙(出处：br/B.md)", NUMBERS) == "- 甲 [1]\n- 乙 [2]"
 
 
+def test_card_tolerates_copied_prefix():
+    """12-23 试跑：记者把"网址："也抄了进来，4 条 MySQL 要点的出处因此对不上。"""
+    card = "- 甲（出处：A.md；网址：https://x.com/a）\n- 乙（出处：网址：https://x.com/a）\n- 丙（出处：来源：A.md）"
+    assert cite_card(card, NUMBERS) == "- 甲 [1][3]\n- 乙 [3]\n- 丙 [1]"
+
+
 def test_card_without_source_untouched():
     line = "- 官方文档中没有找到相关说明"
     assert cite_card(line, NUMBERS) == line
