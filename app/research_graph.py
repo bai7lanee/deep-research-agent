@@ -608,9 +608,15 @@ async def check_content(
 # ═══════════════════════ 第 3 部分：工位和连线 ═══════════════════════
 
 
-def build_research_graph(client: AsyncOpenAI, model: str, max_steps: int = 8):
+def build_research_graph(
+    client: AsyncOpenAI,
+    model: str,
+    max_steps: int = 8,
+    planner_prompt: str = PLANNER_PROMPT,
+):
     """造编辑部的图。和 graph_agent.build_graph 一样，工位写在里面，用闭包拿 client、model。
 
+    planner_prompt：主编的提示词。平时用默认的；只有补充实验（eval/wide_eval.py --force-team）会换。
     max_steps：单 Agent 的保险丝。记者用它和 RESEARCHER_MAX_STEPS 里较小的那个，每个记者各算各的。
     """
 
@@ -621,7 +627,9 @@ def build_research_graph(client: AsyncOpenAI, model: str, max_steps: int = 8):
 
     async def planner_node(state: ResearchState) -> dict:
         """（Claude 写）主编工位：问一次 LLM，把子问题和账单写进托盘。"""
-        sub_questions, log, _ = await ask_planner(state["question"], client, model)
+        sub_questions, log, _ = await ask_planner(
+            state["question"], client, model, planner_prompt
+        )
         return {"sub_questions": sub_questions, "llm_logs": [log]}
 
     def dispatch(state: ResearchState) -> str | list[Send]:
@@ -817,10 +825,14 @@ def initial_research_state(question: str) -> dict:
 
 
 async def run_research_detailed(
-    question: str, client: AsyncOpenAI, model: str, max_steps: int = 8
+    question: str,
+    client: AsyncOpenAI,
+    model: str,
+    max_steps: int = 8,
+    planner_prompt: str = PLANNER_PROMPT,
 ) -> dict:
     """（Claude 写）跑一遍编辑部，返回编辑部托盘的最终样子。"""
-    app = build_research_graph(client, model, max_steps)
+    app = build_research_graph(client, model, max_steps, planner_prompt)
     return await app.ainvoke(initial_research_state(question))
 
 

@@ -87,3 +87,22 @@ def test_wide_run_one_and_summary(capsys):
 def test_wide_points_total():
     qs = ev.load_jsonl(wide.WIDE_QUESTIONS)
     assert len(qs) == 5 and sum(len(q["points"]) for q in qs) == 38
+
+
+def test_forced_team_uses_old_planner(capsys):
+    """补充实验：主编用 r1；汇总表里显示"编辑部"。"""
+    from eval.route_check import PLANNER_R1
+
+    def script(n, kw):
+        if kw["messages"][0]["content"] == wide.COVERAGE_SYSTEM:
+            return reply(content='{"hits": [1]}')
+        if is_planner_call(kw) and kw["messages"][0]["content"] == PLANNER_R1:
+            return reply(content='{"sub_questions": ["甲", "乙"]}')
+        return reply(content='{"problems": []}' if is_planner_call(kw) else "报告")
+
+    q = {"id": "wide-x", "question": "问", "points": ["p1", "p2"]}
+    fake = FakeClient(script)
+    rows = [asyncio.run(wide.run_one(fake, "fake", 8, q, a)) for a in wide.FORCED]
+    assert rows[1]["route"] == "team"
+    wide.print_summary(rows)
+    assert "编辑部" in capsys.readouterr().out
