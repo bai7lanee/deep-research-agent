@@ -1,6 +1,7 @@
 """D10-3：路由练习题和打分（不调 LLM）。"""
 
-from eval.route_check import MIN_SINGLE, MIN_TEAM, PROMPTS, SETS, route_of, score
+from app.research_graph import PLANNER_PROMPT, PLANNER_PROMPT_VERSION
+from eval.route_check import MIN_SINGLE, MIN_TEAM, PROMPTS, SETS, reason_of, route_of, score
 from eval.run_agent_eval import EVAL_DIR, RAG_QUESTIONS, load_jsonl
 
 
@@ -36,4 +37,13 @@ def test_prompt_examples_not_from_question_sets():
     """提示词里的例子也不能是练习题或考试题。"""
     for path in (*SETS.values(), EVAL_DIR / "questions-wide.jsonl"):
         for q in load_jsonl(path):
-            assert q["question"] not in PROMPTS["r2"]
+            assert q["question"] not in PLANNER_PROMPT
+
+
+def test_current_prompt_registered():
+    assert PROMPTS[PLANNER_PROMPT_VERSION] == PLANNER_PROMPT
+
+
+def test_reason_of():
+    assert reason_of('{"reason": "同一个参数", "sub_questions": ["a"]}') == "同一个参数"
+    assert reason_of("乱码") == "" and reason_of("[]") == ""

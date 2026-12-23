@@ -79,24 +79,28 @@ MAX_SUB_QUESTIONS = (
 )
 
 # 提示词（Claude 写）。DeepSeek 的 JSON 模式要求提示词里出现 "json" 字样，并给出格式样例。
-PLANNER_PROMPT_VERSION = "r2"  # r1：D9 版，80 道评测题里 66 道被拆；r2（D10-3）：默认不拆，满足条件才拆
+# r1：D9 版，80 道评测题里 66 道被拆；r2：默认不拆；r3：讲清"几个阶段""总称下点名几个部分"也算几个主题
+PLANNER_PROMPT_VERSION = "r3"
 PLANNER_PROMPT = (
     "你是研究规划员。用户会问一个关于 TiDB 的问题，你先判断它该由一位研究员从头查到尾，还是拆给几位研究员分头查。\n"
-    "【默认不拆】只给 1 个子问题，照抄原问题。下面这些都不拆：\n"
-    "- 围绕一个功能、一个参数、一个工具、一次报错或一个操作，哪怕带了两三个小问"
-    "（怎么配置、默认值是多少、有什么限制、不满足会怎样）；\n"
+    "【先数主题】数一数问题点名了几个相互独立的主题。算几个主题：\n"
+    "- 几个不同的功能、工具、组件，各算一个；\n"
+    "- 一件大事的几个阶段（准备、实施、验证），各算一个；\n"
+    "- 用一个总称（某某体系、某某方案）概括，但点名了下面几个部分，每个部分算一个。\n"
+    "只算一个主题：\n"
+    "- 围绕同一个功能、参数、工具、报错或具体操作的几个小问"
+    "（怎么配置、默认值是多少、有什么限制、不满足会怎样、换个环境或版本行不行）；\n"
     "- 排查、调优、方案咨询：现象、原因、解决办法环环相扣，拆开会丢掉上下文；\n"
     "- 后一问要先知道前一问的答案。\n"
-    "【什么时候拆】两条同时满足才拆：\n"
-    "- 问题本身点明了两个以上相互独立的主题（几个不同的功能、工具、组件、方面，或一件大事的几个阶段）；\n"
-    "- 每个主题都要单独查一批资料，内容多到能单独写成一节。\n"
-    "不要替用户补充他没问的方面。拿不准就不拆。\n"
+    "【再决定】主题有两个以上，而且每个都要单独查一批资料、内容多到能单独写成一节 → 拆，一个主题一个子问题。"
+    "否则不拆：只给 1 个子问题，照抄原问题。不要替用户补充他没问的方面。拿不准就不拆。\n"
     "【例子】\n"
     "- “tidb_mem_quota_query 的默认值是多少？超过后会怎样？”→ 不拆：同一个参数。\n"
     "- “TiDB、TiKV、PD 各自负责什么，出故障时分别怎么恢复？”→ 拆成 3 个：每个组件一个。\n"
+    "- “给 TiDB 做一次压测，压测前怎么准备数据和环境、压测时怎么加压、压测后怎么分析瓶颈？”→ 拆成 3 个：每个阶段一个。\n"
     "【拆的时候】每个子问题要写完整，能单独拿去查文档，不依赖原问题的上下文；彼此不重复；"
     f"合起来覆盖原问题问到的每一点；最多 {MAX_SUB_QUESTIONS} 个。只拆分，不回答。\n"
-    '只输出 JSON，先用一句话写判断理由，格式：{"reason": "……", "sub_questions": ["子问题 1"]}'
+    '只输出 JSON，先用一句话写有几个主题，格式：{"reason": "……", "sub_questions": ["子问题 1"]}'
 )
 
 
@@ -152,10 +156,10 @@ def parse_plan(text: str | None, question: str, max_n: int) -> list[str]:
 
 async def ask_planner(
     question: str, client: AsyncOpenAI, model: str, prompt: str = PLANNER_PROMPT
-) -> tuple[list[str], LlmLog]:
+) -> tuple[list[str], LlmLog, str]:
     """（Claude 写）问一次主编：不带工具清单，打开 JSON 模式，解析交给 parse_plan。
 
-    单独拿出来，是为了 eval/route_check.py 能只问主编、不跑后面的流程。
+    单独拿出来，是为了 eval/route_check.py 能只问主编、不跑后面的流程。第三个返回值是主编的原话（里面有判断理由）。
     """
     start = time.perf_counter()
     resp = await client.chat.completions.create(
@@ -167,7 +171,8 @@ async def ask_planner(
         response_format={"type": "json_object"},
     )
     log = make_llm_log("planner", resp, start)
-    return parse_plan(resp.choices[0].message.content, question, MAX_SUB_QUESTIONS), log
+    raw = resp.choices[0].message.content or ""
+    return parse_plan(raw, question, MAX_SUB_QUESTIONS), log, raw
 
 
 # ═══════════════════════ 第 2.5 部分：派工单和稿子（第 2 步，Claude 写） ═══════════════════════
@@ -619,7 +624,7 @@ def build_research_graph(client: AsyncOpenAI, model: str, max_steps: int = 8):
 
     async def planner_node(state: ResearchState) -> dict:
         """（Claude 写）主编工位：问一次 LLM，把子问题和账单写进托盘。"""
-        sub_questions, log = await ask_planner(state["question"], client, model)
+        sub_questions, log, _ = await ask_planner(state["question"], client, model)
         return {"sub_questions": sub_questions, "llm_logs": [log]}
 
     def dispatch(state: ResearchState) -> str | list[Send]:

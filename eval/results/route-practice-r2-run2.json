@@ -1,0 +1,306 @@
+[
+  {
+    "id": "v2-0012",
+    "type": "simple",
+    "question": "使用 Drizzle 和 TiDB Cloud serverless driver 创建边缘函数时，需要先完成哪些操作？",
+    "expect": "single",
+    "sub_questions": [
+      "使用 Drizzle 和 TiDB Cloud serverless driver 创建边缘函数时，需要先完成哪些操作？"
+    ],
+    "ms": 3408,
+    "cost": 0.00025143599999999996
+  },
+  {
+    "id": "v2-0557",
+    "type": "multi",
+    "question": "使用 DM 从 Amazon Aurora 迁移到 TiDB 时，启动任务前应如何检查配置？若源库换成阿里云 RDS 或华为云 RDS，DM 的兼容性分别怎样？",
+    "expect": "single",
+    "sub_questions": [
+      "使用 DM 从 Amazon Aurora 迁移到 TiDB 时，启动任务前应如何检查配置？",
+      "使用 DM 将阿里云 RDS 作为源库迁移到 TiDB 时，DM 的兼容性怎样？",
+      "使用 DM 将华为云 RDS 作为源库迁移到 TiDB 时，DM 的兼容性怎样？"
+    ],
+    "ms": 20599,
+    "cost": 0.002025636
+  },
+  {
+    "id": "v2-0489",
+    "type": "multi",
+    "question": "为 Flink 集成 Kafka 创建 TiCDC changefeed 时，配置文件需要设置什么分发规则？与普通同步数据到 Kafka 的 changefeed 创建命令相比，sink-uri 中通常还会配置哪些参数？",
+    "expect": "single",
+    "sub_questions": [
+      "为 Flink 集成 Kafka 创建 TiCDC changefeed 时，配置文件需要设置什么分发规则？与普通同步数据到 Kafka 的 changefeed 创建命令相比，sink-uri 中通常还会配置哪些参数？"
+    ],
+    "ms": 5462,
+    "cost": 0.0005154360000000001
+  },
+  {
+    "id": "v2-0736",
+    "type": "real",
+    "question": "在全备快照中不存在目标表、且该表在日志备份窗口内创建时，对同一 restored-ts 重复执行 br restore point --filter，为什么会在集群中积累同名表？官方文档对此如何说明？",
+    "expect": "single",
+    "sub_questions": [
+      "在全备快照中不存在目标表、且该表在日志备份窗口内创建时，对同一 restored-ts 重复执行 br restore point --filter，为什么会在集群中积累同名表？官方文档对此如何说明？"
+    ],
+    "ms": 3691,
+    "cost": 0.00024453599999999995
+  },
+  {
+    "id": "v2-0508",
+    "type": "multi",
+    "question": "在悲观事务中使用 SAVEPOINT 时，对 tidb_constraint_check_in_place_pessimistic 有什么要求？如果只想让当前会话调整这个系统变量，应使用什么作用域和语句？",
+    "expect": "single",
+    "sub_questions": [
+      "在悲观事务中使用 SAVEPOINT 时，对 tidb_constraint_check_in_place_pessimistic 有什么要求？如果只想让当前会话调整这个系统变量，应使用什么作用域和语句？"
+    ],
+    "ms": 4535,
+    "cost": 0.000364236
+  },
+  {
+    "id": "v2-0716",
+    "type": "real",
+    "question": "原来 MySQL 的 READ-COMMITTED 隔离级别下，通过 FOR UPDATE 实现简单扣库存。迁移到 TiDB 后出现乐观锁冲突或死锁，应该如何调整应用？",
+    "expect": "single",
+    "sub_questions": [
+      "原来 MySQL 的 READ-COMMITTED 隔离级别下，通过 FOR UPDATE 实现简单扣库存。迁移到 TiDB 后出现乐观锁冲突或死锁，应该如何调整应用？"
+    ],
+    "ms": 3754,
+    "cost": 0.00026043599999999996
+  },
+  {
+    "id": "v2-0706",
+    "type": "real",
+    "question": "TiDB 的统计信息自动收集时机是什么时候，手动ANALYZE TABLE后依旧走错索引该怎么修复？",
+    "expect": "single",
+    "sub_questions": [
+      "TiDB 的统计信息自动收集在什么时机触发？有哪些触发条件和相关配置？",
+      "手动执行 ANALYZE TABLE 后，优化器依旧选错索引，应如何排查原因并修复？"
+    ],
+    "ms": 9114,
+    "cost": 0.0007779359999999999
+  },
+  {
+    "id": "v2-0495",
+    "type": "multi",
+    "question": "在 TiDB 中只想让某一条 INSERT、UPDATE 或 DELETE 使用 Pipelined DML，Hint 应如何写？若同一条语句还要加多个优化器 Hint，语法及出错或放错位置后的表现是什么？",
+    "expect": "single",
+    "sub_questions": [
+      "在 TiDB 中只想让某一条 INSERT、UPDATE 或 DELETE 使用 Pipelined DML，Hint 应如何写？若同一条语句还要加多个优化器 Hint，语法及出错或放错位置后的表现是什么？"
+    ],
+    "ms": 4308,
+    "cost": 0.00029103599999999994
+  },
+  {
+    "id": "v2-0673",
+    "type": "real",
+    "question": "加了一层 select 后排序就没有效果了，是新版本都有这个问题吗？",
+    "expect": "single",
+    "sub_questions": [
+      "加了一层 select 后排序就没有效果了，是新版本都有这个问题吗？"
+    ],
+    "ms": 1718,
+    "cost": 0.00018573599999999998
+  },
+  {
+    "id": "v2-0537",
+    "type": "multi",
+    "question": "TiProxy 中基于状态和基于健康度的负载均衡，每秒迁移连接数怎么配置？默认值 0 是什么含义？这两种策略在默认负载均衡策略优先级中分别排第几？",
+    "expect": "single",
+    "sub_questions": [
+      "TiProxy 中基于状态和基于健康度的负载均衡，每秒迁移连接数怎么配置？默认值 0 是什么含义？这两种策略在默认负载均衡策略优先级中分别排第几？"
+    ],
+    "ms": 2051,
+    "cost": 0.00021393600000000002
+  },
+  {
+    "id": "route-wide-2",
+    "type": "wide",
+    "question": "想把 TiDB 从 6.5 升级到 8.5，升级前要检查什么、有哪几种升级方式、升级后要验证什么？",
+    "expect": "team",
+    "sub_questions": [
+      "想把 TiDB 从 6.5 升级到 8.5，升级前要检查什么、有哪几种升级方式、升级后要验证什么？"
+    ],
+    "ms": 2113,
+    "cost": 0.000229836
+  },
+  {
+    "id": "route-wide-1",
+    "type": "wide",
+    "question": "TiFlash 和 TiKV 有什么区别？分别适合什么查询，怎么部署和同步数据，使用时有哪些限制？",
+    "expect": "team",
+    "sub_questions": [
+      "TiFlash 的定位和架构是什么？它与 TiKV 有什么区别？TiFlash 适合哪些查询场景，如何部署，数据如何从 TiKV 同步到 TiFlash，使用时有哪些限制？",
+      "TiKV 的定位和架构是什么？它与 TiFlash 有什么区别？TiKV 适合哪些查询场景，如何部署，数据如何同步和复制，使用时有哪些限制？"
+    ],
+    "ms": 5322,
+    "cost": 0.0005445360000000001
+  },
+  {
+    "id": "v2-0725",
+    "type": "real",
+    "question": "有一个按天分区的单表（340+分区、约9亿条、400G），需要把半年前的数据挪到同库一模一样的备份表。试过 BR 无法直接恢复到备份表，AI 建议用 Dumpling + Lightning 导出，想请教该方案可行性和注意事项，或有没更好的办法。",
+    "expect": "either",
+    "sub_questions": [
+      "有一个按天分区的单表（340+ 分区、约 9 亿条、400G），需要把半年前的数据挪到同库一模一样的备份表。试过 BR 无法直接恢复到备份表，AI 建议用 Dumpling + Lightning 导出，想请教该方案的可行性和注意事项，或有没更好的办法。"
+    ],
+    "ms": 3438,
+    "cost": 0.00036093599999999996
+  },
+  {
+    "id": "v2-0669",
+    "type": "real",
+    "question": "TiDB 有没有类似回收站功能？如果想要误删除数据，有没有好的办法快速恢复？",
+    "expect": "either",
+    "sub_questions": [
+      "TiDB 有没有类似回收站功能？如果想要误删除数据，有没有好的办法快速恢复？"
+    ],
+    "ms": 2196,
+    "cost": 0.000214536
+  },
+  {
+    "id": "v2-0540",
+    "type": "multi",
+    "question": "DM 里从哪个版本开始可以把 Binlog 事件过滤放到上游数据库配置文件里？这个上游配置文件一般还包含哪些连接和 relay 相关配置项？",
+    "expect": "single",
+    "sub_questions": [
+      "DM 里从哪个版本开始可以把 Binlog 事件过滤放到上游数据库配置文件里？这个上游配置文件一般还包含哪些连接和 relay 相关配置项？"
+    ],
+    "ms": 2390,
+    "cost": 0.00024393600000000002
+  },
+  {
+    "id": "route-wide-3",
+    "type": "wide",
+    "question": "TiDB 的权限和安全体系包括哪些方面？用户权限、传输加密、数据加密、审计分别怎么做？",
+    "expect": "team",
+    "sub_questions": [
+      "TiDB 的用户权限体系是如何设计和实现的？包括用户与角色管理、权限类型、授权与回收、认证方式等具体怎么做。",
+      "TiDB 的传输加密（TLS）如何配置？包括客户端到 TiDB、TiDB 到 TiKV/PD 等组件间通信的加密开启方式、证书要求和相关参数。",
+      "TiDB 的数据加密（静态加密）如何实现和配置？包括加密范围、密钥管理方式（如 KMS）、开启步骤和限制。",
+      "TiDB 的审计功能如何实现？包括审计日志的开启方式、可审计的事件范围、输出格式与落盘/对接方式。"
+    ],
+    "ms": 3490,
+    "cost": 0.00034293599999999996
+  },
+  {
+    "id": "v2-0125",
+    "type": "simple",
+    "question": "TiDB 中使用自增 ID 时，怎样通过分区表缓解写入热点？",
+    "expect": "single",
+    "sub_questions": [
+      "TiDB 中使用自增 ID 时，怎样通过分区表缓解写入热点？"
+    ],
+    "ms": 2423,
+    "cost": 0.000239136
+  },
+  {
+    "id": "route-wide-4",
+    "type": "wide",
+    "question": "TiCDC、DM、Lightning、Dumpling 分别是做什么的？各适合什么场景，应该怎么选？",
+    "expect": "team",
+    "sub_questions": [
+      "TiCDC 是做什么的？它适合哪些场景，通常在什么情况下选择 TiCDC？",
+      "DM 是做什么的？它适合哪些场景，通常在什么情况下选择 DM？",
+      "Lightning 是做什么的？它适合哪些场景，通常在什么情况下选择 Lightning？",
+      "Dumpling 是做什么的、适合哪些场景？综合 TiCDC、DM、Lightning、Dumpling 的定位与适用场景，这四者应该如何选择？"
+    ],
+    "ms": 7659,
+    "cost": 0.000709236
+  },
+  {
+    "id": "v2-0140",
+    "type": "simple",
+    "question": "切换 DM-worker 到上游另一个 MySQL 实例时，需要满足哪些条件和限制？",
+    "expect": "single",
+    "sub_questions": [
+      "切换 DM-worker 到上游另一个 MySQL 实例时，需要满足哪些条件和限制？"
+    ],
+    "ms": 1914,
+    "cost": 0.00018993599999999998
+  },
+  {
+    "id": "v2-0703",
+    "type": "real",
+    "question": "5.4 版本乐观锁正常，升级 7.1 后同并发场景锁超时激增，悲观锁也无法彻底解决，高并发更新频繁触发 1205，请问该从哪些参数、事务策略入手调优？",
+    "expect": "either",
+    "sub_questions": [
+      "5.4 版本乐观锁正常，升级 7.1 后同并发场景锁超时激增，悲观锁也无法彻底解决，高并发更新频繁触发 1205，请问该从哪些参数、事务策略入手调优？"
+    ],
+    "ms": 1792,
+    "cost": 0.000222936
+  },
+  {
+    "id": "v2-0705",
+    "type": "real",
+    "question": "升级 TiDB 版本后，JDBC 调用 SQL 出现结果集拉取阻塞，pipeline_queue_wait 等等待耗时高，除 JDBC 驱动参数外，可调整哪些会话及集群参数优化该问题？",
+    "expect": "single",
+    "sub_questions": [
+      "升级 TiDB 版本后，JDBC 调用 SQL 出现结果集拉取阻塞，pipeline_queue_wait 等等待耗时高，除 JDBC 驱动参数外，可调整哪些会话及集群参数优化该问题？"
+    ],
+    "ms": 2571,
+    "cost": 0.000290736
+  },
+  {
+    "id": "v2-0021",
+    "type": "simple",
+    "question": "TiDB 的 mysql 库中，统计信息相关系统表主要记录哪些内容？",
+    "expect": "single",
+    "sub_questions": [
+      "TiDB 的 mysql 库中，统计信息相关系统表主要记录哪些内容？"
+    ],
+    "ms": 1204,
+    "cost": 0.000168636
+  },
+  {
+    "id": "route-wide-5",
+    "type": "wide",
+    "question": "部署 TiDB 生产集群之前，服务器硬件、操作系统、网络端口、磁盘分别要怎么规划和检查？",
+    "expect": "team",
+    "sub_questions": [
+      "TiDB 生产集群部署前，服务器硬件应如何规划和检查（包括 CPU、内存、机型与实例规格等）？",
+      "TiDB 生产集群部署前，操作系统应如何规划和检查（包括 OS 版本、内核参数、swap、THP、ulimit、时间同步和依赖包等）？",
+      "TiDB 生产集群部署前，网络与端口应如何规划和检查（包括组件间所需端口、防火墙策略和连通性验证等）？",
+      "TiDB 生产集群部署前，磁盘应如何规划和检查（包括容量、IOPS、吞吐、RAID、挂载点和文件系统等）？"
+    ],
+    "ms": 6118,
+    "cost": 0.0006435360000000001
+  },
+  {
+    "id": "route-wide-6",
+    "type": "wide",
+    "question": "TiDB 的监控和告警体系由哪些部分组成？Dashboard、Prometheus、Grafana、Alertmanager 各负责什么，日常要重点看哪些指标？",
+    "expect": "team",
+    "sub_questions": [
+      "TiDB 的监控和告警体系由哪些部分组成？Dashboard、Prometheus、Grafana、Alertmanager 各负责什么，日常要重点看哪些指标？"
+    ],
+    "ms": 3721,
+    "cost": 0.000400536
+  },
+  {
+    "id": "route-wide-7",
+    "type": "wide",
+    "question": "多个业务共用一套 TiDB 集群，在计算资源、存储位置、访问权限三方面分别有哪些隔离手段？",
+    "expect": "team",
+    "sub_questions": [
+      "多个业务共用一套 TiDB 集群时，在计算资源方面有哪些隔离手段？",
+      "多个业务共用一套 TiDB 集群时，在存储位置方面有哪些隔离手段？",
+      "多个业务共用一套 TiDB 集群时，在访问权限方面有哪些隔离手段？"
+    ],
+    "ms": 2723,
+    "cost": 0.00029163599999999996
+  },
+  {
+    "id": "route-wide-8",
+    "type": "wide",
+    "question": "TiDB 中的聚簇索引、表达式索引、多值索引、全局索引分别是什么，各适合什么场景、有什么限制？",
+    "expect": "team",
+    "sub_questions": [
+      "TiDB 中的聚簇索引是什么？适合哪些使用场景，有哪些限制？",
+      "TiDB 中的表达式索引是什么？适合哪些使用场景，有哪些限制？",
+      "TiDB 中的多值索引是什么？适合哪些使用场景，有哪些限制？",
+      "TiDB 中的全局索引是什么？适合哪些使用场景，有哪些限制？"
+    ],
+    "ms": 3050,
+    "cost": 0.000299736
+  }
+]

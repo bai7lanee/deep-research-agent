@@ -1,6 +1,6 @@
 """D10-3（脚手架，Claude 写）：只问主编，看每道题走哪条路。不查资料、不用开检索服务。
 
-    uv run python -m eval.route_check                    # 练习题 26 道 × 2 遍，r2 提示词，和标准答案比
+    uv run python -m eval.route_check                    # 练习题 26 道 × 2 遍，r3 提示词，和标准答案比
     uv run python -m eval.route_check --prompt r1        # 同样的题，用旧提示词（对照）
     uv run python -m eval.route_check --set eval --repeat 1   # 80 道评测题，只看比例
 
@@ -11,6 +11,11 @@
 
 练习题的过关标准（2026-12-23，跑 r2 之前定）：两遍都满足
   该进编辑部的 8 道，至少 7 道进了；该走单 Agent 的 15 道，至少 14 道没进
+
+结果（2026-12-23，第 1 遍 / 第 2 遍）：
+  r1  该进 8/8、8/8    该走单 Agent 1/15、1/15      没过关
+  r2  该进 6/8、6/8    该走单 Agent 14/15、13/15    没过关
+  r3  最后一轮：不管过不过，都不再照着这 26 道改（改多了就是背答案）
 """
 
 import argparse
@@ -38,7 +43,25 @@ PLANNER_R1 = (
     "4. 只拆分，不回答。\n"
     '只输出 JSON，格式：{"sub_questions": ["子问题 1", "子问题 2"]}'
 )
-PROMPTS = {"r1": PLANNER_R1, "r2": PLANNER_PROMPT}
+PLANNER_R2 = (
+    "你是研究规划员。用户会问一个关于 TiDB 的问题，你先判断它该由一位研究员从头查到尾，还是拆给几位研究员分头查。\n"
+    "【默认不拆】只给 1 个子问题，照抄原问题。下面这些都不拆：\n"
+    "- 围绕一个功能、一个参数、一个工具、一次报错或一个操作，哪怕带了两三个小问"
+    "（怎么配置、默认值是多少、有什么限制、不满足会怎样）；\n"
+    "- 排查、调优、方案咨询：现象、原因、解决办法环环相扣，拆开会丢掉上下文；\n"
+    "- 后一问要先知道前一问的答案。\n"
+    "【什么时候拆】两条同时满足才拆：\n"
+    "- 问题本身点明了两个以上相互独立的主题（几个不同的功能、工具、组件、方面，或一件大事的几个阶段）；\n"
+    "- 每个主题都要单独查一批资料，内容多到能单独写成一节。\n"
+    "不要替用户补充他没问的方面。拿不准就不拆。\n"
+    "【例子】\n"
+    "- “tidb_mem_quota_query 的默认值是多少？超过后会怎样？”→ 不拆：同一个参数。\n"
+    "- “TiDB、TiKV、PD 各自负责什么，出故障时分别怎么恢复？”→ 拆成 3 个：每个组件一个。\n"
+    "【拆的时候】每个子问题要写完整，能单独拿去查文档，不依赖原问题的上下文；彼此不重复；"
+    f"合起来覆盖原问题问到的每一点；最多 {MAX_SUB_QUESTIONS} 个。只拆分，不回答。\n"
+    '只输出 JSON，先用一句话写判断理由，格式：{"reason": "……", "sub_questions": ["子问题 1"]}'
+)
+PROMPTS = {"r1": PLANNER_R1, "r2": PLANNER_R2, "r3": PLANNER_PROMPT}
 
 
 async def check_all(questions: list[dict], prompt: str, concurrency: int) -> list[dict]:
@@ -50,12 +73,25 @@ async def check_all(questions: list[dict], prompt: str, concurrency: int) -> lis
         async with sem:
             row = {k: q[k] for k in ("id", "type", "question", "expect") if k in q}
             try:
-                subs, log = await ask_planner(q["question"], client, s.deepseek_model, prompt)
+                subs, log, raw = await ask_planner(q["question"], client, s.deepseek_model, prompt)
             except Exception as e:
                 return row | {"error": type(e).__name__}
-            return row | {"sub_questions": subs, "ms": log.duration_ms, "cost": cost(log, PRICE)}
+            return row | {
+                "sub_questions": subs,
+                "reason": reason_of(raw),
+                "ms": log.duration_ms,
+                "cost": cost(log, PRICE),
+            }
 
     return await asyncio.gather(*(one(q) for q in questions))
+
+
+def reason_of(raw: str) -> str:
+    """主编写的判断理由，判错时看它是怎么想的。r1 没要求写，就是空的。"""
+    try:
+        return str(json.loads(raw).get("reason", ""))
+    except (json.JSONDecodeError, AttributeError):
+        return ""
 
 
 def route_of(row: dict) -> str:
@@ -101,12 +137,14 @@ def print_score(rows: list[dict]) -> None:
         for r in s[want]["wrong"]:
             got = r.get("error") or f"拆成 {len(r['sub_questions'])} 个"
             print(f"  判错 应为 {want}，{got}：{r['question'][:60]}")
+            if r.get("reason"):
+                print(f"      主编的理由：{r['reason']}")
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--set", choices=list(SETS), default="practice")
-    ap.add_argument("--prompt", choices=list(PROMPTS), default="r2")
+    ap.add_argument("--prompt", choices=list(PROMPTS), default="r3")
     ap.add_argument("--repeat", type=int, default=2, help="跑几遍：LLM 每次判断可能不同")
     ap.add_argument("--limit", type=int, default=0, help="只问前 N 道")
     ap.add_argument("--concurrency", type=int, default=8)
