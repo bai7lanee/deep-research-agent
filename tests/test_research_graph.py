@@ -654,3 +654,31 @@ def test_writer_skipped_when_all_failed(monkeypatch):
     final, calls = run_writer(monkeypatch, [], {s: RuntimeError("挂了") for s in SUBS})
     assert calls == [], "一份资料都没有，不用问 Writer"
     assert "（检索失败：RuntimeError）" in final["report"]
+
+
+# ─────────────── D10-2 · 第 5 关：调优（限轮数、限条数） ───────────────
+
+
+def test_researcher_step_limit():
+    """记者一直要查：最多问 RESEARCHER_MAX_STEPS 轮，再加 1 次兜底。"""
+
+    def script(n, kw):
+        if is_planner_call(kw):
+            return reply(content="不拆")  # 退化成 1 个记者，好数次数
+        if is_writer_call(kw):
+            return reply(content="报告")
+        if kw.get("tools"):
+            return reply(tool_calls=[note(f"call_{n}", "calculator", '{"expression": "1+1"}')])
+        return reply(content="- 只查到这些")
+
+    final, fake = run_research(script)
+    nodes = [log.node for log in final["llm_logs"]]
+    assert nodes.count("llm") == rg.RESEARCHER_MAX_STEPS
+    assert nodes.count("fallback") == 1
+    assert "查找步数用完" in final["report"]
+
+
+def test_template_states_limits():
+    text = researcher_question({"index": 1, "question": Q, "sub_question": "甲"})
+    assert f"最多查 {rg.RESEARCHER_MAX_STEPS - 1} 轮" in text, "留一轮写资料卡"
+    assert f"最多 {rg.MAX_CARD_POINTS} 条要点" in text

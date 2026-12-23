@@ -166,12 +166,19 @@ class Finding(TypedDict):
 
 # 记者收到的问题（Claude 写）。D10-1：交"资料卡"（要点 + 出处），不交成文文章；
 # 出处写文档路径 / 网址（全局唯一的"书名"），不写 [n]（每次工具调用都从 [1] 编起，同一个 [n] 有好几个意思）
+# D10-2 调优（第一次试跑 111.5 s、$0.0813，记者平均 12.7 次工具、资料卡 5～8 千字）：限轮数、限条数
+RESEARCHER_MAX_STEPS = 5  # 每个记者最多问几轮 LLM（单 Agent 是 8）。只管编辑部的记者，不影响单 Agent
+# （提示词里说"最多查 4 轮"，少 1：留最后一轮写资料卡，免得查满了走兜底）
+MAX_CARD_POINTS = 10  # 每份资料卡最多几条要点（写在提示词里，是请求，不是保证）
+
 RESEARCHER_TEMPLATE = (
     "背景：用户的原问题是「{question}」，已经拆成几个子问题，分给几位研究员分头查。\n"
     "你负责其中一个子问题，只查这一个，其他部分不用管：\n"
     "{sub_question}\n\n"
+    f"最多查 {RESEARCHER_MAX_STEPS - 1} 轮，一轮里可以同时发出几个不同的查询；够回答子问题就停，不要为了求全一直查。\n\n"
     "查完后只交一份资料卡，由编辑统一写成报告，你不用写成文章：\n"
-    "1. 每条要点单独一行，以“- ”开头；一条只说一件事，写清具体事实（版本号、参数名、默认值、限制条件、命令写法）。\n"
+    f"1. 最多 {MAX_CARD_POINTS} 条要点，按重要程度排，只留直接回答子问题的；没问到的版本历史、调优参数、边角限制不写。"
+    "每条单独一行，以“- ”开头，一条只说一件事，一两句话写清具体事实。\n"
     "2. 每条末尾用“（出处：…）”注明出处：照抄工具结果里“来源：”后面的文档路径，或“网址：”后面的网址；"
     "一条有几个出处就用“；”隔开。不要写 [1]、[2] 这样的编号。\n"
     "3. 文档里查不到的内容，单独写一条“官方文档中没有找到……”；来自网络的要点，出处写网址。\n"
@@ -354,7 +361,9 @@ WRITER_PROMPT = (
     "4. 资料卡里写明“官方文档中没有找到”的，报告里也要说明；来源是网络的内容（见“来源类型”），写明来自网络、不是官方文档。\n"
     "5. 围绕原问题组织结构，不必按子问题的顺序；不同资料卡重复的内容合并，互相矛盾的地方指出来。\n"
     "6. 开头先用两三句话直接回答原问题，再分节展开；小节标题用“## ”。"
-    "不要在末尾写参考来源列表，系统会自动附上。"
+    "不要在末尾写参考来源列表，系统会自动附上。\n"
+    "7. 全文不超过 2500 字；问题问得窄，就写得更短，几百字也可以。挑对回答原问题最重要的写，不用把资料卡的每一条都写进去。\n"
+    "8. 读者看不到资料卡：不要提“资料卡”“研究员”“子问题”。"
 )
 
 # 编号越界时，让 Writer 重写一次用的提示
@@ -413,11 +422,12 @@ def render_gaps(findings: list[Finding]) -> str:
 def build_research_graph(client: AsyncOpenAI, model: str, max_steps: int = 8):
     """造编辑部的图。和 graph_agent.build_graph 一样，工位写在里面，用闭包拿 client、model。
 
-    max_steps：给每个记者（单 Agent 子图）用的保险丝，每个记者各算各的。
+    max_steps：单 Agent 的保险丝。记者用它和 RESEARCHER_MAX_STEPS 里较小的那个，每个记者各算各的。
     """
 
     # 记者用的单 Agent 图：造一次，所有记者共用（没有 checkpointer，图本身不存状态，并行调用互不干扰）
-    sub_app = build_graph(client, model, max_steps)
+    researcher_steps = min(max_steps, RESEARCHER_MAX_STEPS)
+    sub_app = build_graph(client, model, researcher_steps)
 
     async def planner_node(state: ResearchState) -> dict:
         """（Claude 写）问一次 LLM：不带工具清单，打开 JSON 模式。解析交给 parse_plan。"""
@@ -482,7 +492,7 @@ def build_research_graph(client: AsyncOpenAI, model: str, max_steps: int = 8):
         try:
             final = await sub_app.ainvoke(
                 initial_state(researcher_question(card)),
-                {"recursion_limit": recursion_limit(max_steps)},
+                {"recursion_limit": recursion_limit(researcher_steps)},
             )
         except Exception as e:
             return {
