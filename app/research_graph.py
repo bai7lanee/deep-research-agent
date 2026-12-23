@@ -399,13 +399,16 @@ def mark_invalid(report: str, invalid: list[int]) -> str:
     )
 
 
+SOURCES_HEADING = "\n\n## 参考来源\n\n"
+
+
 def render_sources(report: str, numbers: dict[str, int]) -> str:
     """报告末尾的来源表。只列正文真的引用了的；编号保持原样，所以中间可能跳号。"""
     used = {int(raw) for raw in CITATION.findall(report)}
     lines = [
         f"- [{n}] {source_kind(src)}：{src}" for src, n in numbers.items() if n in used
     ]
-    return "\n\n## 参考来源\n\n" + "\n".join(lines) if lines else ""
+    return SOURCES_HEADING + "\n".join(lines) if lines else ""
 
 
 def render_gaps(findings: list[Finding]) -> str:
@@ -479,6 +482,84 @@ def source_texts(tool_logs: dict[str, ToolLog]) -> dict[str, str]:
             if text and text not in found:
                 found.append(text)
     return {source: "\n……\n".join(texts) for source, texts in pieces.items()}
+
+
+CHECK_PROMPT = (
+    "你是引用核对员。下面有几篇原文（带编号），和一份报告里的几段话，每段话注明了引用哪几篇原文。"
+    "逐段判断：这段话里的每个说法，它引用的原文能不能支持。规则：\n"
+    "1. 只看给出的原文，不用你自己的知识。原文没提到，就是不支持，哪怕你知道它是真的。\n"
+    "2. 特别注意原文没有的比较和否定：原文只说了 A 有某规则，报告写“B 没有”“A 特有”，就是不支持。\n"
+    "3. 换个说法、概括、省略细节，意思不变就算支持，不要报。段落开头的加粗小标题也要核对。\n"
+    "4. 报告说明“没有找到”“没有查到”某内容的，不用核对。\n"
+    "只输出 JSON，只列不支持的；都支持就给空列表。格式："
+    '{"problems": [{"claim": 段号, "quote": "照抄段落里不被支持的那几个字", "reason": "一句话说明原文怎么说"}]}'
+)
+
+
+class Problem(TypedDict):
+    """核对员查出的一处问题：第几段、哪几个字、为什么。"""
+
+    claim: int
+    quote: str
+    reason: str
+
+
+def check_input(claims: list[tuple[str, list[int]]], texts: dict[int, str]) -> str:
+    """核对员收到的 user 消息：被引用到的原文各放一次，再列出每一段。"""
+    used = sorted({n for _, numbers in claims for n in numbers})
+    docs = "\n\n".join(f"【原文 {n}】\n{texts.get(n) or '（没有原文）'}" for n in used)
+    paragraphs = "\n\n".join(
+        f"【第 {i} 段，引用原文 {'、'.join(map(str, numbers))}】\n{text}"
+        for i, (text, numbers) in enumerate(claims, start=1)
+    )
+    return f"{docs}\n\n════ 以上是原文，以下是报告的段落 ════\n\n{paragraphs}"
+
+
+def parse_problems(raw: str | None, claims: list[tuple[str, list[int]]]) -> list[Problem]:
+    """解析核对员的回复。段号不存在、quote 不是段落里的原话 → 扔掉（核对员自己也可能编）。
+
+    整个回复不是约定的 JSON → 抛 ValueError：不能当成"没问题"，那等于没查却说查过了。
+    """
+    try:
+        items = json.loads(raw)["problems"]
+    except (json.JSONDecodeError, TypeError, KeyError) as e:
+        raise ValueError("核对员的回复不是约定的 JSON") from e
+    if not isinstance(items, list):
+        raise ValueError("核对员的回复里 problems 不是列表")
+    problems = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        claim, quote = item.get("claim"), item.get("quote")
+        if not isinstance(claim, int) or not 1 <= claim <= len(claims):
+            continue
+        if not isinstance(quote, str) or not quote or quote not in claims[claim - 1][0]:
+            continue
+        problems.append(Problem(claim=claim, quote=quote, reason=str(item.get("reason", ""))))
+    return problems
+
+
+async def check_content(
+    report: str, texts: dict[int, str], client: AsyncOpenAI, model: str
+) -> tuple[list[tuple[str, list[int]]], list[Problem], list[LlmLog]]:
+    """内容核对：切段落 → 配上原文 → 问一次 LLM。返回（段落, 问题, 账单）。
+
+    texts 是 编号 → 原文。先只在试跑脚本里用（--check），量过成本和准不准，再决定要不要接进图里。
+    """
+    claims = split_claims(report.split(SOURCES_HEADING)[0])  # 末尾的来源表不用核对
+    if not claims:
+        return [], [], []
+    start = time.perf_counter()
+    resp = await client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": CHECK_PROMPT},
+            {"role": "user", "content": check_input(claims, texts)},
+        ],
+        response_format={"type": "json_object"},
+    )
+    log = make_llm_log("checker", resp, start)
+    return claims, parse_problems(resp.choices[0].message.content, claims), [log]
 
 
 # ═══════════════════════ 第 3 部分：工位和连线 ═══════════════════════
@@ -751,6 +832,44 @@ def _print_by_node(wall_s: float, llm_logs: list) -> None:
     print(f"最慢的记者 ≈ 墙钟 - planner - writer = {slowest:.1f} s")
 
 
+# 核对员的考题：原文摘自 TiDB 文档 partitioned-table.md。第 1 段是 12-22 试跑里真的写错过的话，第 2、3 段是对的
+SAMPLE_TEXTS = {
+    1: "分区表的每个唯一键，必须包含分区表达式中用到的所有列。使用全局索引时，可以忽略该规则。这里所指的唯一也包含了主键。",
+    2: "对于分区表，`select * from t` 的返回结果是分区之间无序的。这跟 MySQL 不同，MySQL 的返回结果是分区之间有序，分区内部无序。",
+}
+SAMPLE_REPORT = (
+    "**唯一键与分区列的约束（MySQL 没有）。** 分区表的每个唯一键必须包含分区表达式中用到的所有列 [1]。\n\n"
+    "主键也要遵守这条规则，除非使用全局索引 [1]。\n\n"
+    "执行 `select * from t` 时，TiDB 的结果在分区之间无序，MySQL 则在分区之间有序 [2]。"
+)
+
+
+async def _print_check(final: dict, client: AsyncOpenAI, model: str) -> None:
+    """先考核对员（答案已知），再让它核对这次的报告。"""
+    from eval.metrics import cost
+    from eval.run_agent_eval import PRICE
+
+    numbers = number_sources(extract_sources(final["tool_logs"]))
+    texts = {numbers[src]: text for src, text in source_texts(final["tool_logs"]).items()}
+    for title, report, table in (
+        ("核对员考试（应该只报第 1 段）", SAMPLE_REPORT, SAMPLE_TEXTS),
+        ("核对这份报告", final["report"], texts),
+    ):
+        print(f"\n── {title} ──")
+        try:
+            claims, problems, logs = await check_content(report, table, client, model)
+        except Exception as e:
+            print(f"核对失败：{type(e).__name__}: {e}")
+            continue
+        print(f"共 {len(claims)} 段，有问题 {len(problems)} 处")
+        for p in problems:
+            print(f"  第 {p['claim']} 段「{p['quote']}」\n      {p['reason']}")
+        for log in logs:
+            print(
+                f"  用时 {log.duration_ms / 1000:.1f} s，输入 {log.prompt_tokens} token，成本 ${cost(log, PRICE):.4f}"
+            )
+
+
 async def _main() -> None:
     import argparse
 
@@ -761,6 +880,9 @@ async def _main() -> None:
     parser.add_argument("question", nargs="*", help="要研究的问题，不写就用默认题")
     parser.add_argument(
         "--compare", action="store_true", help="同一道题再跑一遍单 Agent 做对比"
+    )
+    parser.add_argument(
+        "--check", action="store_true", help="写完报告后做内容核对（先考核对员，再核对报告）"
     )
     args = parser.parse_args()
     question = " ".join(args.question) or DEFAULT_QUESTION
@@ -791,6 +913,8 @@ async def _main() -> None:
     print(render_report(final["findings"]))
     rows = [_stats("多 Agent", wall, final["llm_logs"], final["tool_logs"])]
     _print_by_node(wall, final["llm_logs"])
+    if args.check:
+        await _print_check(final, client, s.deepseek_model)
 
     if args.compare:
         print("\n── 单 Agent 跑同一道题 ──")

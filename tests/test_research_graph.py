@@ -739,3 +739,49 @@ def test_texts_same_keys_as_sources():
     """两个函数认的出处必须一样，不然编号会找不到原文。"""
     logs = {"r1:a": tlog(doc_result("A.md", "B.md")), "r2:a": tlog(web_result("https://x"))}
     assert list(source_texts(logs)) == extract_sources(logs)
+
+
+# ─────────────── D10-2 · 第 8 关：内容核对（Claude 写） ───────────────
+
+CLAIMS = [("唯一键要包含分区列，MySQL 没有 [1]", [1]), ("支持 Hash 分区 [2]", [2])]
+
+
+def test_problems_parsed():
+    raw = '{"problems": [{"claim": 1, "quote": "MySQL 没有", "reason": "原文没提 MySQL"}]}'
+    assert rg.parse_problems(raw, CLAIMS) == [{"claim": 1, "quote": "MySQL 没有", "reason": "原文没提 MySQL"}]
+
+
+def test_problems_drop_made_up_ones():
+    raw = (
+        '{"problems": [{"claim": 9, "quote": "MySQL 没有"}, {"claim": 2, "quote": "段落里没有的话"},'
+        ' {"claim": 1, "quote": ""}, "乱写"]}'
+    )
+    assert rg.parse_problems(raw, CLAIMS) == []
+
+
+@pytest.mark.parametrize("raw", [None, "没问题", "[]", "{}", '{"problems": "无"}'])
+def test_problems_bad_reply_is_error(raw):
+    with pytest.raises(ValueError):
+        rg.parse_problems(raw, CLAIMS)
+
+
+def test_check_content_sends_only_cited_texts():
+    fake = FakeClient(lambda n, kw: reply(content='{"problems": []}'))
+    report = "甲 [2]\n\n乙没有引用" + rg.SOURCES_HEADING + "- [1] TiDB 文档：A.md\n- [2] TiDB 文档：B.md"
+    claims, problems, logs = asyncio.run(rg.check_content(report, {1: "原文甲", 2: "原文乙"}, fake, "fake"))
+    assert claims == [("甲 [2]", [2])], "来源表不用核对"
+    text = fake.calls[0]["messages"][1]["content"]
+    assert "原文乙" in text and "原文甲" not in text, "没被引用的原文不用给，省钱"
+    assert problems == [] and [log.node for log in logs] == ["checker"]
+
+
+def test_check_content_without_claims_costs_nothing():
+    fake = FakeClient(lambda n, kw: reply(content="不该被调用"))
+    assert asyncio.run(rg.check_content("没有引用", {}, fake, "fake")) == ([], [], [])
+    assert fake.calls == []
+
+
+def test_checker_sample_is_well_formed():
+    claims = split_claims(rg.SAMPLE_REPORT)
+    assert [n for _, n in claims] == [[1], [1], [2]]
+    assert "MySQL 没有" in claims[0][0]
