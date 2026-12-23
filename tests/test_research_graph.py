@@ -30,6 +30,8 @@ from app.research_graph import (
     parse_plan,
     render_report,
     researcher_question,
+    source_texts,
+    split_claims,
     RESEARCHER_TEMPLATE,
     BAD_CITATION,
     UNVERIFIED,
@@ -682,3 +684,58 @@ def test_template_states_limits():
     text = researcher_question({"index": 1, "question": Q, "sub_question": "甲"})
     assert f"最多查 {rg.RESEARCHER_MAX_STEPS - 1} 轮" in text, "留一轮写资料卡"
     assert f"最多 {rg.MAX_CARD_POINTS} 条要点" in text
+
+
+# ─────────────── D10-2 · 第 6 关：split_claims（内容核对第 1 步） ───────────────
+
+
+def test_claims_example():
+    report = "## 分区表\n\n唯一键要包含分区列 [40][41]，见 [40]。\n\n支持 Hash 分区 [41]。"
+    assert split_claims(report) == [
+        ("唯一键要包含分区列 [40][41]，见 [40]。", [40, 41]),
+        ("支持 Hash 分区 [41]。", [41]),
+    ]
+
+
+def test_claims_skip_lines_without_citation():
+    assert split_claims("## 标题\n\n下面分节说明。\n") == []
+
+
+def test_claims_each_line_own_numbers():
+    got = split_claims("甲 [1]\n乙 [2]")
+    assert [numbers for _, numbers in got] == [[1], [2]], "每一段只带自己的编号，不能把上一段的也带过来"
+
+
+def test_claims_strip_line():
+    assert split_claims("  - 甲 [3]  ") == [("- 甲 [3]", [3])]
+
+
+def test_claims_empty():
+    assert split_claims("") == []
+
+
+# ─────────────── D10-2 · 第 7 关：source_texts（Claude 写） ───────────────
+
+
+def test_texts_split_by_source():
+    logs = {"r1:a": tlog("[1] 来源：A.md\n甲第一段\n\n甲第二段\n\n[2] 来源：B.md\n乙")}
+    assert source_texts(logs) == {"A.md": "甲第一段\n\n甲第二段", "B.md": "乙"}
+
+
+def test_texts_merge_same_source():
+    logs = {
+        "r1:a": tlog("[1] 来源：A.md\n片段一"),
+        "r2:a": tlog("[1] 来源：A.md\n片段二\n\n[2] 来源：A.md\n片段一"),
+    }
+    assert source_texts(logs) == {"A.md": "片段一\n……\n片段二"}, "重复的片段只留一次"
+
+
+def test_texts_web_drops_next_title():
+    logs = {"r1:a": tlog(web_result("https://x", "https://y"), "web_search")}
+    assert source_texts(logs) == {"https://x": "摘要……", "https://y": "摘要……"}
+
+
+def test_texts_same_keys_as_sources():
+    """两个函数认的出处必须一样，不然编号会找不到原文。"""
+    logs = {"r1:a": tlog(doc_result("A.md", "B.md")), "r2:a": tlog(web_result("https://x"))}
+    assert list(source_texts(logs)) == extract_sources(logs)

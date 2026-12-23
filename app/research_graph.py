@@ -167,7 +167,9 @@ class Finding(TypedDict):
 # 记者收到的问题（Claude 写）。D10-1：交"资料卡"（要点 + 出处），不交成文文章；
 # 出处写文档路径 / 网址（全局唯一的"书名"），不写 [n]（每次工具调用都从 [1] 编起，同一个 [n] 有好几个意思）
 # D10-2 调优（第一次试跑 111.5 s、$0.0813，记者平均 12.7 次工具、资料卡 5～8 千字）：限轮数、限条数
-RESEARCHER_MAX_STEPS = 5  # 每个记者最多问几轮 LLM（单 Agent 是 8）。只管编辑部的记者，不影响单 Agent
+RESEARCHER_MAX_STEPS = (
+    5  # 每个记者最多问几轮 LLM（单 Agent 是 8）。只管编辑部的记者，不影响单 Agent
+)
 # （提示词里说"最多查 4 轮"，少 1：留最后一轮写资料卡，免得查满了走兜底）
 MAX_CARD_POINTS = 10  # 每份资料卡最多几条要点（写在提示词里，是请求，不是保证）
 
@@ -182,7 +184,9 @@ RESEARCHER_TEMPLATE = (
     "2. 每条末尾用“（出处：…）”注明出处：照抄工具结果里“来源：”后面的文档路径，或“网址：”后面的网址；"
     "一条有几个出处就用“；”隔开。不要写 [1]、[2] 这样的编号。\n"
     "3. 文档里查不到的内容，单独写一条“官方文档中没有找到……”；来自网络的要点，出处写网址。\n"
-    "4. 不写标题、开场白和总结。"
+    "4. 比较两个产品时，两边都要去查。没查到不等于没有：资料里直接说明了，才能写“MySQL 没有”“TiDB 特有”；"
+    "只查到一边，就只写这一边，并注明另一边没有查到。MySQL 一侧用 web_search 查，优先采用官方手册（dev.mysql.com）。\n"
+    "5. 不写标题、开场白和总结。"
 )
 
 
@@ -354,7 +358,8 @@ def render_report(findings: list[Finding]) -> str:
 WRITER_PROMPT = (
     "你是 TiDB 技术报告的撰稿人。几位研究员已经分头查好资料，交来了资料卡；你把它们写成一份回答用户原问题的报告。"
     "用户最怕拿到错误的答案。要求：\n"
-    "1. 只依据资料卡写，不要补充资料卡里没有的事实。\n"
+    "1. 只依据资料卡写，不要补充资料卡里没有的事实。资料卡只提到一方时，不能推断另一方没有，"
+    "不要自己加“MySQL 没有”“TiDB 特有”这类说法。\n"
     "2. 资料卡里的 [1]、[2] 是全局引用编号，由系统分配。每个事实后面照抄它在资料卡里的编号；"
     "不要自己编号、不要改编号。\n"
     "3. 标了“（出处未核实）”的要点没有依据：不要写成确定的结论；不写会漏掉重要内容时，保留“（出处未核实）”字样。\n"
@@ -367,9 +372,7 @@ WRITER_PROMPT = (
 )
 
 # 编号越界时，让 Writer 重写一次用的提示
-REWRITE_TEMPLATE = (
-    "报告里的引用编号 {invalid} 不存在，合法编号只有 1～{n}。请对照资料卡改正后，重新输出完整的报告，其他内容不变。"
-)
+REWRITE_TEMPLATE = "报告里的引用编号 {invalid} 不存在，合法编号只有 1～{n}。请对照资料卡改正后，重新输出完整的报告，其他内容不变。"
 
 BAD_CITATION = "（引用编号有误）"  # 重写一次还越界，就把这个编号换成这句话
 
@@ -414,6 +417,68 @@ def render_gaps(findings: list[Finding]) -> str:
         elif FALLBACK_NOTE.strip() in f["answer"]:
             lines.append(f"- 「{f['sub_question']}」查找步数用完，资料可能不完整")
     return "\n\n## 未查全的部分\n\n" + "\n".join(lines) if lines else ""
+
+
+# ═══════════════════════ 第 2.8 部分：内容核对（D10-2） ═══════════════════════
+#
+# check_citations 只管编号存不存在；这里管"编号对、内容错"：
+#   报告切成一段一段（段落 + 它引用的编号） → 每个编号找到当时查到的原文 → 问 LLM：原文能不能支持这段话
+
+
+def split_claims(report: str) -> list[tuple[str, list[int]]]:
+    """（D10-2 ✅ 你写的）把报告切成待核对的段落，每段配上它引用的编号。
+
+    规矩：
+      ① 一行算一段（报告里一个段落、一条 "- " 要点都是一行），去掉首尾空白
+      ② 没有引用编号的行跳过（标题、空行、过渡句：没有原文可以对）
+      ③ 编号是 int，同一段里去重，保持第一次出现的顺序
+      ④ 返回列表，每一项是 (这一段的文字, [编号, ...])，按报告里的顺序
+
+    例子：
+      "## 分区表\n\n唯一键要包含分区列 [40][41]，见 [40]。\n\n支持 Hash 分区 [41]。"
+      → [("唯一键要包含分区列 [40][41]，见 [40]。", [40, 41]),
+         ("支持 Hash 分区 [41]。", [41])]
+
+    提示：
+      - 按行切：report.splitlines()
+      - 找编号：CITATION.findall(一行)，和 check_citations 一样，拿到的是字符串
+      - 每一行都要有【自己的】编号列表：这个列表该在循环外面建，还是里面建？
+      - 一次放进去两样东西：result.append((文字, 编号列表))，注意是两层括号
+    """
+    claims = []
+    for line in report.splitlines():
+        numbers = []
+        for raw in CITATION.findall(line):
+            number = int(raw)
+            if number not in numbers:
+                numbers.append(number)
+        if not numbers:
+            continue
+        cleaned_line = line.strip()
+        claims.append((cleaned_line, numbers))
+    return claims
+
+
+def source_texts(tool_logs: dict[str, ToolLog]) -> dict[str, str]:
+    """（Claude 写）出处 → 当时查到的原文。同一个文档查到过几个不同的片段，就拼在一起。
+
+    出处和 extract_sources 用同一个正则找：从这个出处行往后，到下一个出处行之前，就是它的原文。
+    """
+    pieces: dict[str, list[str]] = {}
+    for log in tool_logs.values():
+        matches = list(SOURCE_LINE.finditer(log.result))
+        for i, m in enumerate(matches):
+            source = m.group(1).strip()
+            if not source:
+                continue
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(log.result)
+            text = log.result[m.end() : end]
+            # 网页结果的标题在"网址："的上一行：去掉末尾混进来的下一条标题
+            text = re.sub(r"\n\n\[\d+\] [^\n]*\n?$", "", text).strip()
+            found = pieces.setdefault(source, [])
+            if text and text not in found:
+                found.append(text)
+    return {source: "\n……\n".join(texts) for source, texts in pieces.items()}
 
 
 # ═══════════════════════ 第 3 部分：工位和连线 ═══════════════════════
@@ -535,10 +600,10 @@ def build_research_graph(client: AsyncOpenAI, model: str, max_steps: int = 8):
     async def writer_node(state: ResearchState) -> dict:
         """（Claude 写）撰稿人。所有记者都交稿后（同一个超步全部结束）才运行，只运行一次。
 
-          ① 编号：工具日志 → 出处清单 → 全局编号；资料卡里的出处换成编号
-          ② 写：问一次 LLM。失败 → 原因 + 整理好编号的资料卡，不让已经查到的东西白费
-          ③ 查：编号越界 → 只重写【一次】；还越界（或重写失败）→ 换成"（引用编号有误）"
-          ④ 附：来源表、没查全的部分，都由代码写
+        ① 编号：工具日志 → 出处清单 → 全局编号；资料卡里的出处换成编号
+        ② 写：问一次 LLM。失败 → 原因 + 整理好编号的资料卡，不让已经查到的东西白费
+        ③ 查：编号越界 → 只重写【一次】；还越界（或重写失败）→ 换成"（引用编号有误）"
+        ④ 附：来源表、没查全的部分，都由代码写
         """
         findings = state["findings"]
         numbers = number_sources(extract_sources(state["tool_logs"]))
@@ -558,7 +623,10 @@ def build_research_graph(client: AsyncOpenAI, model: str, max_steps: int = 8):
         logs: list[LlmLog] = []
         messages = [
             {"role": "system", "content": WRITER_PROMPT},
-            {"role": "user", "content": writer_input(state["question"], cards, numbers)},
+            {
+                "role": "user",
+                "content": writer_input(state["question"], cards, numbers),
+            },
         ]
         try:
             report = await ask_writer(messages, logs)
