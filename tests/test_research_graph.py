@@ -215,7 +215,7 @@ def by_index(findings):
 def test_research_graph_nodes():
     app = build_research_graph(FakeClient(research_script), "fake")
     nodes = set(app.get_graph().nodes) - {"__start__", "__end__"}
-    assert nodes == {"planner", "researcher", "writer"}, f"工位应该是 planner、researcher、writer，现在是 {nodes}"
+    assert nodes == {"planner", "single", "researcher", "writer"}, f"工位应该是 planner、single、researcher、writer，现在是 {nodes}"
 
 
 # ─────────────── 第 2 步 · 第 2 关：派单（dispatch） ───────────────
@@ -327,8 +327,8 @@ def test_one_researcher_fails_others_survive():
     assert set(final["tool_logs"]) == {"r1:call_1", "r3:call_1"}
 
 
-def test_bad_plan_degrades_to_one_researcher():
-    """主编拆不出来 → sub_questions = [原问题] → 只派一个记者，流程照样走完。"""
+def test_bad_plan_degrades_to_single():
+    """主编拆不出来 → sub_questions = [原问题] → D10-3 起走单 Agent，流程照样走完。"""
 
     def script(n, kw):
         if is_planner_call(kw):
@@ -336,7 +336,8 @@ def test_bad_plan_degrades_to_one_researcher():
         return reply(content="直接回答")
 
     final, _ = run_research(script)
-    assert final["findings"] == [{"index": 1, "sub_question": Q, "answer": "直接回答", "ok": True}]
+    assert final["sub_questions"] == [Q]
+    assert final["report"] == "直接回答"
 
 
 # ═══════════════════════ 第 3 步：拼报告 + 汇总 ═══════════════════════
@@ -668,21 +669,21 @@ def test_writer_skipped_when_all_failed(monkeypatch):
 
 
 def test_researcher_step_limit():
-    """记者一直要查：最多问 RESEARCHER_MAX_STEPS 轮，再加 1 次兜底。"""
+    """记者一直要查：每人最多问 RESEARCHER_MAX_STEPS 轮，再加 1 次兜底。"""
 
     def script(n, kw):
         if is_planner_call(kw):
-            return reply(content="不拆")  # 退化成 1 个记者，好数次数
+            return reply(content='{"sub_questions": ["子问题甲", "子问题乙"]}')
         if is_writer_call(kw):
             return reply(content="报告")
         if kw.get("tools"):
             return reply(tool_calls=[note(f"call_{n}", "calculator", '{"expression": "1+1"}')])
         return reply(content="- 只查到这些")
 
-    final, fake = run_research(script)
+    final, _ = run_research(script)
     nodes = [log.node for log in final["llm_logs"]]
-    assert nodes.count("llm") == rg.RESEARCHER_MAX_STEPS
-    assert nodes.count("fallback") == 1
+    assert nodes.count("llm") == 2 * rg.RESEARCHER_MAX_STEPS
+    assert nodes.count("fallback") == 2
     assert "查找步数用完" in final["report"]
 
 
@@ -791,3 +792,61 @@ def test_checker_sample_is_well_formed():
     claims = split_claims(rg.SAMPLE_REPORT)
     assert [n for _, n in claims] == [[1], [1], [2]]
     assert "MySQL 没有" in claims[0][0]
+
+
+# ─────────────── D10-3：意图路由 ───────────────
+
+ONE = '{"sub_questions": ["主编改写过的问题"]}'
+
+
+def run_route(plan, single_reply="单 Agent 的回答"):
+    """主编按 plan 拆；其他请求（单 Agent / 记者 / Writer）都直接回答。"""
+
+    def script(n, kw):
+        if is_planner_call(kw):
+            return reply(content=plan)
+        if is_writer_call(kw):
+            return reply(content="Writer 的报告")
+        return reply(content=single_reply)
+
+    final, fake = run_research(script)
+    return final, [c for c in fake.calls if not is_planner_call(c)]
+
+
+def test_route_one_goes_single():
+    final, calls = run_route(ONE)
+    assert final["report"] == "单 Agent 的回答", "回答直接当报告，不套标题、不经过 Writer"
+    assert final["findings"] == [], "没有派记者"
+    assert len(calls) == 1 and not is_writer_call(calls[0])
+
+
+def test_route_single_uses_original_question():
+    """和 p1 对齐：单 Agent 收到的是原问题，不是主编改写的，也不是记者的模板。"""
+    _, calls = run_route(ONE)
+    assert calls[0]["messages"][-1] == {"role": "user", "content": Q}
+
+
+@pytest.mark.parametrize("n", [2, 3, 4])
+def test_route_many_goes_team(n):
+    import json
+
+    final, calls = run_route(json.dumps({"sub_questions": [f"子问题{i}" for i in range(n)]}))
+    assert len(final["findings"]) == n
+    assert sum(is_writer_call(c) for c in calls) == 1
+    assert final["report"].startswith("Writer 的报告")
+
+
+def test_route_single_keeps_eight_steps():
+    """单 Agent 的步数上限是 8（和 p1 一样），不是记者的 5。"""
+
+    def script(n, kw):
+        if is_planner_call(kw):
+            return reply(content=ONE)
+        if kw.get("tools"):
+            return reply(tool_calls=[note(f"call_{n}", "calculator", '{"expression": "1+1"}')])
+        return reply(content="兜底回答")
+
+    final, _ = run_research(script)
+    nodes = [log.node for log in final["llm_logs"]]
+    assert nodes.count("llm") == 8 and nodes.count("fallback") == 1 and nodes.count("planner") == 1
+    assert len(final["tool_logs"]) == 8, "单 Agent 的工具日志也要交回来"

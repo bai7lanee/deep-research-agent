@@ -1,11 +1,15 @@
-"""D9：深度研究（多 Agent）。和 graph_agent.py 的单 Agent 图并存，单 Agent 一行不改。
+"""D9～D10：深度研究（多 Agent）。和 graph_agent.py 的单 Agent 图并存，单 Agent 一行不改。
 
     编辑部：
-                            ┌──→ researcher（子问题 1）──┐
-    START → planner ──Send──┼──→ researcher（子问题 2）──┼──→ writer → END
-                            └──→ researcher（子问题 3）──┘
+            ┌──（1 个子问题）──→ single ───────────────────────────→ END
+            │
+    START → planner
+            │                ┌──→ researcher（子问题 1）──┐
+            └──（2 个以上）──┼──→ researcher（子问题 2）──┼──→ writer → END
+                             └──→ researcher（子问题 3）──┘
 
     planner     主编：问一次 LLM（不带工具），把问题拆成 1～MAX_SUB_QUESTIONS 个子问题
+    single      单 Agent（D10-3）：简单问题走这里，用原问题跑一遍 D5 的图，和 p1 的跑法一样
     researcher  记者：一张派工单一份，并行跑；内部就是 D5 的单 Agent 图（子图），用自己的托盘
     writer      撰稿人（D10-2，替换了 D9 的 join）：资料卡换全局编号 → 问 LLM 写报告 → 代码查编号、附来源表
 
@@ -14,7 +18,8 @@
     第 2 步 ✅：dispatch（Send 派单）+ researcher（复用单 Agent 图）+ 连线（你写）；派工单、记者的问题模板（Claude 写）
     第 3 步 ✅：render_report + 连线（你写）；join 工位、试跑脚本（Claude 写）
     D10-1 ✅：extract_sources（你写）；记者改交资料卡 RESEARCHER_TEMPLATE（Claude 写）
-    D10-2（现在）：number_sources、check_citations（你写）✅；cite_card、Writer 工位（Claude 写）✅；内容核对（待做）
+    D10-2 ✅：number_sources、check_citations、split_claims（你写）；cite_card、Writer 工位、内容核对（Claude 写；核对只在评测时用）
+    D10-3 ✅：dispatch 二选一 + 连线（你写）；single 工位（Claude 写）
 
 测试：    uv run pytest tests/test_research_graph.py -x
 真实试跑：uv run python -m app.research_graph                # 默认题：TiDB 和 MySQL 三方面的区别
@@ -133,6 +138,26 @@ def parse_plan(text: str | None, question: str, max_n: int) -> list[str]:
     if not result:
         return [question]
     return result[:max_n]
+
+
+async def ask_planner(
+    question: str, client: AsyncOpenAI, model: str
+) -> tuple[list[str], LlmLog]:
+    """（Claude 写）问一次主编：不带工具清单，打开 JSON 模式，解析交给 parse_plan。
+
+    单独拿出来，是为了 eval/route_check.py 能只问主编、不跑后面的流程。
+    """
+    start = time.perf_counter()
+    resp = await client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": PLANNER_PROMPT},
+            {"role": "user", "content": question},
+        ],
+        response_format={"type": "json_object"},
+    )
+    log = make_llm_log("planner", resp, start)
+    return parse_plan(resp.choices[0].message.content, question, MAX_SUB_QUESTIONS), log
 
 
 # ═══════════════════════ 第 2.5 部分：派工单和稿子（第 2 步，Claude 写） ═══════════════════════
@@ -517,7 +542,9 @@ def check_input(claims: list[tuple[str, list[int]]], texts: dict[int, str]) -> s
     return f"{docs}\n\n════ 以上是原文，以下是报告的段落 ════\n\n{paragraphs}"
 
 
-def parse_problems(raw: str | None, claims: list[tuple[str, list[int]]]) -> list[Problem]:
+def parse_problems(
+    raw: str | None, claims: list[tuple[str, list[int]]]
+) -> list[Problem]:
     """解析核对员的回复。段号不存在、quote 不是段落里的原话 → 扔掉（核对员自己也可能编）。
 
     整个回复不是约定的 JSON → 抛 ValueError：不能当成"没问题"，那等于没查却说查过了。
@@ -537,7 +564,9 @@ def parse_problems(raw: str | None, claims: list[tuple[str, list[int]]]) -> list
             continue
         if not isinstance(quote, str) or not quote or quote not in claims[claim - 1][0]:
             continue
-        problems.append(Problem(claim=claim, quote=quote, reason=str(item.get("reason", ""))))
+        problems.append(
+            Problem(claim=claim, quote=quote, reason=str(item.get("reason", "")))
+        )
     return problems
 
 
@@ -576,33 +605,21 @@ def build_research_graph(client: AsyncOpenAI, model: str, max_steps: int = 8):
     # 记者用的单 Agent 图：造一次，所有记者共用（没有 checkpointer，图本身不存状态，并行调用互不干扰）
     researcher_steps = min(max_steps, RESEARCHER_MAX_STEPS)
     sub_app = build_graph(client, model, researcher_steps)
+    single_app = build_graph(client, model, max_steps)  # D10-3：简单问题走这张图
 
     async def planner_node(state: ResearchState) -> dict:
-        """（Claude 写）问一次 LLM：不带工具清单，打开 JSON 模式。解析交给 parse_plan。"""
-        question = state["question"]
-        start = time.perf_counter()
-        resp = await client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": PLANNER_PROMPT},
-                {"role": "user", "content": question},
-            ],
-            response_format={"type": "json_object"},
-        )
-        log = make_llm_log("planner", resp, start)
-        sub_questions = parse_plan(
-            resp.choices[0].message.content, question, MAX_SUB_QUESTIONS
-        )
+        """（Claude 写）主编工位：问一次 LLM，把子问题和账单写进托盘。"""
+        sub_questions, log = await ask_planner(state["question"], client, model)
         return {"sub_questions": sub_questions, "llm_logs": [log]}
 
-    def dispatch(state: ResearchState) -> list[Send]:
-        """TODO（第 2 步，你来写）：分拣员。主编干完后，一个子问题发一张派工单。
+    def dispatch(state: ResearchState) -> str | list[Send]:
+        """分拣员（D9 + D10-3，你写的）。看主编拆出了几个子问题，二选一：
 
-        返回一个 Send 列表，每张单：Send("researcher", 一张 ResearcherCard)
-          index 从 1 开始数；question 是原问题；sub_question 是这个子问题
-
-        提示：要同时拿到"第几个"和"是哪个"，用什么内置函数？它的第二个参数能让它从 1 数起
+          只有 1 个     → 工位名 "single"：不进编辑部，单 Agent 直接回答【原问题】
+          2 个及以上    → Send 列表：一个子问题一张派工单，几个记者同时开工
         """
+        if len(state["sub_questions"]) == 1:
+            return "single"
         return [
             Send(
                 "researcher",
@@ -667,6 +684,22 @@ def build_research_graph(client: AsyncOpenAI, model: str, max_steps: int = 8):
             "tool_logs": {
                 f"r{index}:{key}": value for key, value in final["tool_logs"].items()
             },
+            "llm_logs": final["llm_logs"],
+        }
+
+    async def single_node(state: ResearchState) -> dict:
+        """（Claude 写）D10-3：只有 1 个子问题时走这里。用【原问题】跑一遍单 Agent，回答直接当报告。
+
+        和 p1 的跑法保持一样：原问题、步数上限 max_steps（8，不是记者的 5）、不换编号、不经过 Writer，
+        D10-4 才能和 p1 直接比。出错也和单 Agent 一样往外抛：这里没有别的记者会被连累。
+        """
+        final = await single_app.ainvoke(
+            initial_state(state["question"]),
+            {"recursion_limit": recursion_limit(max_steps)},
+        )
+        return {
+            "report": final["messages"][-1]["content"],
+            "tool_logs": final["tool_logs"],
             "llm_logs": final["llm_logs"],
         }
 
@@ -747,10 +780,12 @@ def build_research_graph(client: AsyncOpenAI, model: str, max_steps: int = 8):
     graph.add_node("planner", planner_node)
     graph.add_node("researcher", researcher_node)
     graph.add_node("writer", writer_node)
+    graph.add_node("single", single_node)
     graph.add_edge(START, "planner")
     graph.add_edge("researcher", "writer")
     graph.add_edge("writer", END)
-    graph.add_conditional_edges("planner", dispatch, ["researcher"])
+    graph.add_edge("single", END)
+    graph.add_conditional_edges("planner", dispatch, ["researcher", "single"])
     return graph.compile()
 
 
@@ -852,7 +887,9 @@ async def _print_check(final: dict, client: AsyncOpenAI, model: str) -> None:
     from eval.run_agent_eval import PRICE
 
     numbers = number_sources(extract_sources(final["tool_logs"]))
-    texts = {numbers[src]: text for src, text in source_texts(final["tool_logs"]).items()}
+    texts = {
+        numbers[src]: text for src, text in source_texts(final["tool_logs"]).items()
+    }
     for title, report, table in (
         ("核对员考试（应该只报第 1 段）", SAMPLE_REPORT, SAMPLE_TEXTS),
         ("核对这份报告", final["report"], texts),
@@ -884,7 +921,9 @@ async def _main() -> None:
         "--compare", action="store_true", help="同一道题再跑一遍单 Agent 做对比"
     )
     parser.add_argument(
-        "--check", action="store_true", help="写完报告后做内容核对（先考核对员，再核对报告）"
+        "--check",
+        action="store_true",
+        help="写完报告后做内容核对（先考核对员，再核对报告）",
     )
     args = parser.parse_args()
     question = " ".join(args.question) or DEFAULT_QUESTION

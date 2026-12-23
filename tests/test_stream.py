@@ -5,6 +5,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -142,7 +143,12 @@ def test_stream_matches_non_stream():
     """对拍：同一个剧本，流式版吐出的 AgentRun 和 D5 的 run_graph_turn 一模一样。"""
     a = asyncio.run(run_graph_turn("算 23*47", "x", FakeClient(calc_then_answer), "fake", 8, InMemorySaver(serde=SERDE)))
     b = collect(FakeClient(calc_then_answer), "算 23*47")[-1][1]
-    assert (a.answer, a.messages, a.tool_logs) == (b.answer, b.messages, b.tool_logs)
+
+    def without_ms(logs):  # 耗时每次都可能差 1 毫秒，不参与比较
+        return {key: replace(log, duration_ms=0) for key, log in logs.items()}
+
+    assert (a.answer, a.messages) == (b.answer, b.messages)
+    assert without_ms(a.tool_logs) == without_ms(b.tool_logs)
 
 
 # ─────────────── 第 3 关：/chat/stream 接口 ───────────────
