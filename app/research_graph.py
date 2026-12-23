@@ -653,6 +653,26 @@ def _print_stats(rows: list[dict]) -> None:
     print("并行度 = 累计 / 墙钟：约 1 是串行；记者越多、越同时在跑，越大于 1")
 
 
+def _print_by_node(wall_s: float, llm_logs: list) -> None:
+    """LLM 的账按工位拆开：钱和时间花在主编、记者（llm / fallback）还是 Writer 身上。
+
+    主编和 Writer 都是单独干活，所以  墙钟 - 主编 - Writer ≈ 最慢的那个记者。
+    """
+    from eval.metrics import cost
+    from eval.run_agent_eval import PRICE
+
+    seconds: dict[str, float] = {}
+    print(f"\n{'工位':<10}{'次数':>5}{'累计 s':>8}{'输出 token':>10}{'成本 $':>9}")
+    for node in dict.fromkeys(log.node for log in llm_logs):
+        logs = [log for log in llm_logs if log.node == node]
+        seconds[node] = sum(log.duration_ms for log in logs) / 1000
+        tokens = sum(log.completion_tokens for log in logs)
+        money = sum(cost(log, PRICE) for log in logs)
+        print(f"{node:<10}{len(logs):>5}{seconds[node]:>8.1f}{tokens:>10}{money:>9.4f}")
+    slowest = wall_s - seconds.get("planner", 0) - seconds.get("writer", 0)
+    print(f"最慢的记者 ≈ 墙钟 - planner - writer = {slowest:.1f} s")
+
+
 async def _main() -> None:
     import argparse
 
@@ -689,6 +709,7 @@ async def _main() -> None:
     print("\n── 报告 ──")
     print(final["report"])
     rows = [_stats("多 Agent", wall, final["llm_logs"], final["tool_logs"])]
+    _print_by_node(wall, final["llm_logs"])
 
     if args.compare:
         print("\n── 单 Agent 跑同一道题 ──")
