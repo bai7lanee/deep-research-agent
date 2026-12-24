@@ -34,7 +34,7 @@ import time
 from typing import Annotated, TypedDict  # noqa: F401  同上
 
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import Send  # noqa: F401  第 2 步 dispatch 要用
+from langgraph.types import Send, interrupt  # noqa: F401  dispatch 用 Send；D11 confirm_node 用 interrupt
 from openai import AsyncOpenAI
 
 from app.agent_core import FALLBACK_NOTE, LlmLog, ToolLog, make_llm_log
@@ -421,11 +421,29 @@ def source_kind(source: str) -> str:
     return "网络" if source.startswith(("http://", "https://")) else "TiDB 文档"
 
 
-def writer_input(question: str, cards: list[Finding], numbers: dict[str, int]) -> str:
-    """Writer 收到的 user 消息：原问题 + 换好编号的资料卡 + 哪些编号是网络来源。"""
+def writer_input(
+    question: str,
+    cards: list[Finding],
+    numbers: dict[str, int],
+    confirmed: list[str] | None = None,
+) -> str:
+    """Writer 收到的 user 消息：原问题 + 换好编号的资料卡 + 哪些编号是网络来源。
+
+    confirmed（D11）：用户确认过的子问题。不告诉 Writer 的话，它只看到原问题，
+    会把用户自己删掉的方面写成"没有检索到资料"。没有人工确认时是 None，消息和 D10 一字不差。
+    """
     web = "".join(f"[{n}]" for src, n in numbers.items() if source_kind(src) == "网络")
+    scope = ""
+    if confirmed is not None:
+        items = "\n".join(f"- {q}" for q in confirmed)
+        scope = (
+            f"这次报告的范围（用户已确认）：\n{items}\n"
+            "只写范围里的内容。原问题里提到、但不在范围里的方面，是用户主动去掉的："
+            "不要写，也不要说“没有查到”“资料没有涉及”。\n\n"
+        )
     return (
         f"用户的原问题：{question}\n\n"
+        f"{scope}"
         f"来源类型：{f'{web} 来自网络，其余来自 TiDB 官方文档' if web else '全部来自 TiDB 官方文档'}\n\n"
         f"资料卡：\n\n{render_report(cards)}"
     )
@@ -613,12 +631,21 @@ def build_research_graph(
     model: str,
     max_steps: int = 8,
     planner_prompt: str = PLANNER_PROMPT,
+    need_confirm: bool = False,
+    checkpointer=None,
 ):
     """造编辑部的图。和 graph_agent.build_graph 一样，工位写在里面，用闭包拿 client、model。
 
     planner_prompt：主编的提示词。平时用默认的；只有补充实验（eval/wide_eval.py --force-team）会换。
     max_steps：单 Agent 的保险丝。记者用它和 RESEARCHER_MAX_STEPS 里较小的那个，每个记者各算各的。
+    need_confirm（D11）：True 时主编出完计划先停下，等用户确认或修改。默认 False：评测没有人在旁边点确认。
+    checkpointer（D11）：存档员。停下以后要靠存档才能继续，所以 need_confirm=True 时必须传。
     """
+    if need_confirm and checkpointer is None:
+        # 不拦的话：第一次能停下，用户点了确认才报错。早点报（fail fast）
+        raise ValueError(
+            "need_confirm=True 时必须传 checkpointer，否则停下以后没法继续"
+        )
 
     # 记者用的单 Agent 图：造一次，所有记者共用（没有 checkpointer，图本身不存状态，并行调用互不干扰）
     researcher_steps = min(max_steps, RESEARCHER_MAX_STEPS)
@@ -632,14 +659,29 @@ def build_research_graph(
         )
         return {"sub_questions": sub_questions, "llm_logs": [log]}
 
-    def dispatch(state: ResearchState) -> str | list[Send]:
-        """分拣员（D9 + D10-3，你写的）。看主编拆出了几个子问题，二选一：
+    async def confirm_node(state: ResearchState) -> dict:
+        """TODO（D11 第 1 步，你来写）：停下来，把计划给用户看，拿到答复后改托盘。
 
-          只有 1 个     → 工位名 "single"：不进编辑部，单 Agent 直接回答【原问题】
-          2 个及以上    → Send 列表：一个子问题一张派工单，几个记者同时开工
+        两件事：
+          ① 用 interrupt(...) 停下。括号里放给用户看的东西：{"sub_questions": 托盘上的子问题列表}
+             它的返回值是用户的答复：一个新的子问题列表，例如 ["隔离级别", "分区表"]
+          ② 交回改单：把托盘上的 sub_questions 这一格换成用户的答复
+
+        提示：
+          - 和 playground/d11_interrupt_demo.py 里的 confirm 几乎一样，差别在格子的名字和 interrupt 括号里的东西
+          - 改单是字典，key 是托盘上的格子名
+          - interrupt 不用 await
+
+        测试：uv run pytest tests/test_confirm.py -x
         """
-        if len(state["sub_questions"]) == 1:
-            return "single"
+        answer = interrupt({"sub_questions": state["sub_questions"]})
+        return {"sub_questions": answer}
+
+    def send_team(state: ResearchState) -> list[Send]:
+        """派单（D9 你写的，D11 从 dispatch 里原样搬出来）：一个子问题一张派工单，只有 1 个也照样派。
+
+        搬出来是因为两个地方要用：不需要确认时，主编之后直接派；需要确认时，confirm 之后派。
+        """
         return [
             Send(
                 "researcher",
@@ -651,6 +693,20 @@ def build_research_graph(
             )
             for i, sub_question in enumerate(state["sub_questions"], start=1)
         ]
+
+    def dispatch(state: ResearchState) -> str | list[Send]:
+        """分拣员：接在 planner 后面，看主编拆出了几个子问题。
+
+        只有 1 个     → 工位名 "single"：不进编辑部，单 Agent 直接回答【原问题】（D10-3，你写的）
+        2 个及以上    → send_team(state)：派记者
+
+        TODO（D11 第 2 步，你来写）：2 个及以上时，如果 need_confirm 是 True，先去 "confirm" 工位，不直接派记者。
+        """
+        if len(state["sub_questions"]) == 1:
+            return "single"
+        if need_confirm:
+            return "confirm"
+        return send_team(state)
 
     async def researcher_node(card: ResearcherCard) -> dict:
         """TODO（第 2 步，你来写）：记者。收到的是派工单（不是编辑部托盘），跑一遍单 Agent 子图，翻译成改单交回。
@@ -761,7 +817,12 @@ def build_research_graph(
             {"role": "system", "content": WRITER_PROMPT},
             {
                 "role": "user",
-                "content": writer_input(state["question"], cards, numbers),
+                "content": writer_input(
+                    state["question"],
+                    cards,
+                    numbers,
+                    confirmed=state["sub_questions"] if need_confirm else None,
+                ),
             },
         ]
         try:
@@ -805,8 +866,17 @@ def build_research_graph(
     graph.add_edge("researcher", "writer")
     graph.add_edge("writer", END)
     graph.add_edge("single", END)
-    graph.add_conditional_edges("planner", dispatch, ["researcher", "single"])
-    return graph.compile()
+    if need_confirm:
+        # TODO（D11 第 2 步，你来写）：改下面后两行连线（add_node 不用动）
+        #   ① planner 后面：现在是固定去 confirm。改成由 dispatch 决定，它可能去 "confirm" 或 "single"
+        #   ② confirm 后面：现在又走了一遍 dispatch。改成一定派记者（send_team），只可能去 "researcher"
+        #   add_conditional_edges(从哪出发, 决定去哪的函数, [可能去的工位])
+        graph.add_node("confirm", confirm_node)
+        graph.add_conditional_edges("planner", dispatch, ["confirm", "single"])
+        graph.add_conditional_edges("confirm", send_team, ["researcher"])
+    else:
+        graph.add_conditional_edges("planner", dispatch, ["researcher", "single"])
+    return graph.compile(checkpointer=checkpointer)
 
 
 # ═══════════════════════ 脚手架：开单 ═══════════════════════
