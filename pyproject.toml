@@ -8,6 +8,7 @@ dependencies = [
     "alembic>=1.20.1",
     "asyncpg>=0.32.0",
     "fastapi>=0.165.0",
+    "fastmcp>=4.2.11",
     "httpx>=0.28.1",
     "langgraph>=1.2.24",
     "langgraph-checkpoint-postgres>=3.2.1",

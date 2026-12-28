@@ -3,19 +3,21 @@
 知识库本身在另一个项目 tidb-doc-assistant 里，以 HTTP 服务的形式运行（"外卖窗口"）：
     （在 tidb-doc-assistant 项目根目录执行）
     uv run uvicorn tidb_rag.server:app --port 8001
-这里的工具只负责"打电话点单"：POST /search，拿回原文片段和出处，整理成文字交给 LLM。
+这里的工具只负责"打电话点单"。D11 起通过 MCP 点单（call_tool），拿回来的就是带编号和出处的文字，不用再整理。
 
-容错（第 5 步）：超时写在 make_client 里，重试由 fetch_chunks 上的 @http_retry 负责，
+容错（第 5 步）：超时写在 fetch_docs 里，重试由 fetch_docs 上的 @http_retry 负责，
 降级写在 search_tidb_docs 里：知识库实在不可用时，改去 TiDB 官网做网页搜索。
 """
 
-import httpx
+import asyncio
+
+from fastmcp import Client
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
 from app.tools import web
 from app.tools.registry import tool
-from app.tools.resilience import RAG_TIMEOUT, http_retry
+from app.tools.resilience import RAG_TIMEOUT, ServiceUnavailable, http_retry
 
 
 class SearchTidbDocsArgs(BaseModel):
@@ -32,37 +34,37 @@ class SearchTidbDocsArgs(BaseModel):
     )
 
 
-def make_client() -> httpx.AsyncClient:
-    """造一部"电话"，拨号前缀是检索服务的地址；timeout 是最多等多久。测试时会被换成假电话。"""
-    return httpx.AsyncClient(base_url=get_settings().rag_base_url, timeout=RAG_TIMEOUT)
+def make_client() -> Client:
+    """造一个 MCP 客户端，地址是检索服务的 /mcp/。测试时会被换成假服务。"""
+    return Client(f"{get_settings().rag_base_url}/mcp/")
+
+
+async def ask_service(client: Client, query: str) -> str:
+    """下单：请检索服务执行它的 search_tidb_docs 工具，取出结果里的文字。"""
+    result = await client.call_tool(name="search_tidb_docs", arguments={"query": query})
+    return result.content[0].text
 
 
 @http_retry
-async def fetch_chunks(query: str) -> list[dict]:
-    """打一次电话，拿回原文片段。超时由 make_client 管；失败了要不要重拨，由 @http_retry 决定。"""
-    async with make_client() as client:
-        resp = await client.post("/search", json={"query": query})
-        resp.raise_for_status()
-    return resp.json()["chunks"]
+async def fetch_docs(query: str) -> str:
+    """（Claude 写）打一次电话：连上 → 下单 → 挂断，全程最多 RAG_TIMEOUT 秒。失败了要不要重拨，由 @http_retry 决定。
 
-
-def format_chunks(chunks: list[dict], query: str) -> str:
-    """把原文片段整理成带编号和出处的文字（你在第 3 步写的，原样搬过来）。"""
-    if not chunks:
-        return f"没有检索到与「{query}」相关的内容。可以换个关键词再查一次；仍然没有的话，如实告诉用户知识库里没有相关资料。"
-    parts = []
-    for i, chunk in enumerate(chunks, 1):
-        parts.append(f"[{i}] 来源：{chunk['source']}\n{chunk['content']}")
-    return "\n\n".join(parts)
+    出什么错都包成 ServiceUnavailable，原因见 resilience.py。
+    """
+    try:
+        async with asyncio.timeout(RAG_TIMEOUT), make_client() as client:
+            return await ask_service(client, query)
+    except Exception as e:
+        raise ServiceUnavailable(f"{type(e).__name__}: {e}") from e
 
 
 @tool(SearchTidbDocsArgs)
 async def search_tidb_docs(args: SearchTidbDocsArgs) -> str:
-    """查 TiDB 文档知识库；知识库重试后仍然不可用时，降级为在 TiDB 官网上做网页搜索。
-    """
+    """查 TiDB 文档知识库；知识库重试后仍然不可用时，降级为在 TiDB 官网上做网页搜索。"""
     try:
-        chunks = await fetch_chunks(args.query)
+        return await fetch_docs(args.query)  # 检索服务已经整理好了，原样交给 LLM
     except Exception as e:
         parts = await web.search_official_site(args.query)
-        return f"（降级）知识库暂时不可用 {e}，以下内容来自 TiDB 官网网页搜索:\n\n" + parts
-    return format_chunks(chunks, args.query)
+        return (
+            f"（降级）知识库暂时不可用 {e}，以下内容来自 TiDB 官网网页搜索:\n\n" + parts
+        )

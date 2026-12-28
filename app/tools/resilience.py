@@ -15,6 +15,15 @@ WEB_TIMEOUT = 15.0  # 秒。外部服务，网络更不稳定
 MAX_ATTEMPTS = 3  # 最多打几次电话（第 1 次 + 重试 2 次）
 
 
+class ServiceUnavailable(Exception):
+    """D11：通过 MCP 找检索服务没成功（连不上、超时、对方报错）。
+
+    MCP 客户端出错时抛的不是 httpx 的异常（实测：没启动是 RuntimeError，503 是 MCPError），也不告诉我们状态码，
+    直接交给 is_retryable 会全部判成"不重试"。所以 rag.py 把它们统一包成这一种。
+    检索只是读，重复几次没有副作用，所以一律可以重试。
+    """
+
+
 def is_retryable(exc: BaseException) -> bool:
     """判断这个异常值不值得重试。返回 True / False。
 
@@ -26,7 +35,7 @@ def is_retryable(exc: BaseException) -> bool:
 
     提示：isinstance(exc, 某个异常类) 可以判断异常是不是这一种。
     """
-    if isinstance(exc, (httpx.TimeoutException, httpx.ConnectError)):
+    if isinstance(exc, (httpx.TimeoutException, httpx.ConnectError, ServiceUnavailable)):
         return True
     if isinstance(exc, httpx.HTTPStatusError):
         code = exc.response.status_code

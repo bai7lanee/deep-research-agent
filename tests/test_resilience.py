@@ -11,13 +11,14 @@ import json
 
 import httpx
 import pytest
+from fastmcp import Client, FastMCP
 
 from app.agent_core import run_agent, run_tool
 from app.tools import rag, web
-from app.tools.resilience import MAX_ATTEMPTS, RAG_TIMEOUT, WEB_TIMEOUT, is_retryable
+from app.tools.resilience import MAX_ATTEMPTS, WEB_TIMEOUT, ServiceUnavailable, is_retryable
 from tests.test_agent_core import FakeClient, note, reply
 
-CHUNKS = [{"source": "auto-random.md", "content": "该属性必须指定在主键列上。"}]
+DOC_TEXT = "[1] 来源：auto-random.md\n该属性必须指定在主键列上。"
 OFFICIAL = [{"title": "AUTO_RANDOM | PingCAP 文档中心",
              "url": "https://docs.pingcap.com/zh/tidb/stable/auto-random", "content": "AUTO_RANDOM 用于……"}]
 
@@ -50,7 +51,24 @@ def scripted(monkeypatch, module, base_url: str) -> dict:
 
 @pytest.fixture
 def rag_svc(monkeypatch):
-    return scripted(monkeypatch, rag, "http://rag.test")
+    """D11：假的 MCP 检索服务。剧本每一项是要返回的文字，或者一个要抛出的异常（= 这次没打通）。"""
+    state = {"script": [DOC_TEXT], "requests": []}
+    server = FastMCP("假的检索服务")
+
+    @server.tool
+    def search_tidb_docs(query: str) -> str:
+        return state["now"]
+
+    def make_client():
+        state["requests"].append("一次")
+        item = state["script"].pop(0) if len(state["script"]) > 1 else state["script"][0]
+        if isinstance(item, Exception):
+            raise item
+        state["now"] = item
+        return Client(server)
+
+    monkeypatch.setattr(rag, "make_client", make_client)
+    return state
 
 
 @pytest.fixture
@@ -78,6 +96,7 @@ def call(name: str, query: str = "AUTO_RANDOM 有哪些限制") -> str:
         (status_error(401), False),
         (status_error(422), False),
         (status_error(432), False),
+        (ServiceUnavailable("检索服务没启动"), True),
         (ValueError("我们自己的 bug"), False),
         (KeyError("chunks"), False),
     ],
@@ -89,32 +108,49 @@ def test_is_retryable(exc, expected):
 # ─────────────── 超时 ───────────────
 
 
-def test_clients_have_timeouts(monkeypatch):
+def test_web_client_has_timeout(monkeypatch):
     class FakeSettings:
-        rag_base_url = "http://rag.test"
         tavily_api_key = "tvly-test"
 
-    monkeypatch.setattr(rag, "get_settings", lambda: FakeSettings())
     monkeypatch.setattr(web, "get_settings", lambda: FakeSettings())
-    for make, expected in [(rag.make_client, RAG_TIMEOUT), (web.make_client, WEB_TIMEOUT)]:
-        client = make()
-        assert client.timeout.read == expected, "每部电话都要有超时，不能无限等"
-        asyncio.run(client.aclose())
+    client = web.make_client()
+    assert client.timeout.read == WEB_TIMEOUT, "每部电话都要有超时，不能无限等"
+    asyncio.run(client.aclose())
+
+
+def test_rag_call_has_timeout(monkeypatch, tavily):
+    """真的起一个"接了电话但永远不说话"的服务：每次最多等 RAG_TIMEOUT 秒，然后降级。"""
+    calls = []
+
+    async def silent(reader, writer):
+        calls.append(1)
+        await asyncio.sleep(60)
+
+    async def go():
+        server = await asyncio.start_server(silent, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        monkeypatch.setattr(rag, "make_client", lambda: Client(f"http://127.0.0.1:{port}/mcp/"))
+        monkeypatch.setattr(rag, "RAG_TIMEOUT", 0.3)
+        tavily["script"] = [(200, {"results": OFFICIAL})]
+        return await asyncio.wait_for(run_tool("search_tidb_docs", '{"query": "x"}'), 10)
+
+    result = asyncio.run(go())
+    assert len(calls) == MAX_ATTEMPTS and result.startswith("（降级）")
 
 
 # ─────────────── RAG：重试 → 降级 → 交回给 LLM ───────────────
 
 
 def test_rag_retries_then_succeeds(rag_svc, tavily):
-    rag_svc["script"] = [(503, {}), httpx.ReadTimeout("慢"), (200, {"chunks": CHUNKS})]
+    rag_svc["script"] = [RuntimeError("Client failed to connect"), TimeoutError(), DOC_TEXT]
     result = call("search_tidb_docs")
-    assert len(rag_svc["requests"]) == 3, "503 和超时都是临时故障，应该重拨"
+    assert len(rag_svc["requests"]) == 3, "连不上和超时都是临时故障，应该重拨"
     assert result.startswith("[1] 来源：auto-random.md")
     assert tavily["requests"] == [], "重试成功了，就不需要降级"
 
 
 def test_rag_down_degrades_to_official_site(rag_svc, tavily):
-    rag_svc["script"] = [httpx.ConnectError("连不上检索服务")]
+    rag_svc["script"] = [RuntimeError("连不上检索服务")]
     tavily["script"] = [(200, {"results": OFFICIAL})]
     result = call("search_tidb_docs")
 
@@ -126,16 +162,8 @@ def test_rag_down_degrades_to_official_site(rag_svc, tavily):
     assert "https://docs.pingcap.com/zh/tidb/stable/auto-random" in result
 
 
-def test_rag_client_error_degrades_without_retry(rag_svc, tavily):
-    rag_svc["script"] = [(422, {"detail": "bad"})]
-    tavily["script"] = [(200, {"results": OFFICIAL})]
-    result = call("search_tidb_docs")
-    assert len(rag_svc["requests"]) == 1, "422 是请求本身有问题，重拨没用"
-    assert result.startswith("（降级）")
-
-
 def test_rag_and_fallback_both_down_goes_back_to_llm(rag_svc, tavily):
-    rag_svc["script"] = [httpx.ConnectError("连不上检索服务")]
+    rag_svc["script"] = [RuntimeError("连不上检索服务")]
     tavily["script"] = [(500, {})]
     result = call("search_tidb_docs")
     assert len(tavily["requests"]) == MAX_ATTEMPTS, "备胎也会按规则重试"
@@ -168,7 +196,7 @@ def test_web_empty_results_is_honest(tavily):
 
 
 def test_agent_survives_all_services_down(rag_svc, tavily):
-    rag_svc["script"] = [httpx.ConnectError("连不上检索服务")]
+    rag_svc["script"] = [RuntimeError("连不上检索服务")]
     tavily["script"] = [httpx.ReadTimeout("Tavily 超时")]
 
     def script(n, kwargs):

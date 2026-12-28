@@ -1,36 +1,36 @@
-"""D3 第 3 步：RAG 工具。用 httpx 的 MockTransport 当"假检索服务"，不需要真的启动 RAG 项目。"""
+"""RAG 工具。D11 起通过 MCP 调用检索服务：用内存里的假 MCP 服务，不需要真的启动 RAG 项目。
+
+    uv run pytest tests/test_rag_tool.py -x
+"""
 
 import asyncio
 import json
 
-import httpx
 import pytest
+from fastmcp import Client, FastMCP
 
 from app.agent_core import run_tool, tool_schema
-from app.tools import TOOLS
-from app.tools import rag
+from app.tools import TOOLS, rag, web
 
-CHUNKS = [
-    {"source": "auto-random.md", "content": "该属性必须指定在主键列上。"},
-    {"source": "auto-random.md#使用场景", "content": "用于避免写热点。"},
-]
+TEXT = "[1] 来源：auto-random.md\n该属性必须指定在主键列上。\n\n[2] 来源：auto-random.md#使用场景\n用于避免写热点。"
 
 
 @pytest.fixture
 def fake_service(monkeypatch):
-    """把 make_client 换成连向假服务的电话。返回一个 dict，测试里可以改它来决定假服务怎么回答。"""
-    state = {"status": 200, "chunks": CHUNKS, "error": None, "requests": []}
+    """把 make_client 换成连向假服务的客户端。返回一个 dict，测试里可以改它来决定假服务怎么回答。"""
+    state = {"text": TEXT, "queries": []}
+    server = FastMCP("假的检索服务")
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        state["requests"].append(request)
-        if state["error"]:
-            raise state["error"]
-        return httpx.Response(state["status"], json={"chunks": state["chunks"]})
+    @server.tool
+    def search_tidb_docs(query: str) -> str:
+        state["queries"].append(query)
+        return state["text"]
 
-    monkeypatch.setattr(
-        rag, "make_client",
-        lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://rag.test"),
-    )
+    async def no_web(query):
+        raise AssertionError("检索服务是好的，不应该降级到网页搜索")
+
+    monkeypatch.setattr(rag, "make_client", lambda: Client(server))
+    monkeypatch.setattr(web, "search_official_site", no_web)
     return state
 
 
@@ -46,22 +46,25 @@ def test_registered_with_real_description():
     assert "TODO" not in params["properties"]["query"]["description"]
 
 
-def test_sends_query_and_formats_chunks(fake_service):
-    result = call("AUTO_RANDOM 有哪些限制")
+def test_ask_service_calls_tool(fake_service):
+    """TODO ①"""
 
-    req = fake_service["requests"][0]
-    assert req.method == "POST" and req.url.path == "/search"
-    assert json.loads(req.content) == {"query": "AUTO_RANDOM 有哪些限制"}
+    async def go():
+        async with rag.make_client() as client:
+            return await rag.ask_service(client, "AUTO_RANDOM 有哪些限制")
 
-    assert "[1]" in result and "[2]" in result, "每条要编号，LLM 写引用时要用"
-    assert "auto-random.md#使用场景" in result, "出处不能丢"
-    assert "该属性必须指定在主键列上。" in result
+    assert asyncio.run(go()) == TEXT, "要返回结果里的文字（str），不是整个结果对象"
+    assert fake_service["queries"] == ["AUTO_RANDOM 有哪些限制"]
+
+
+def test_tool_returns_service_text_as_is(fake_service):
+    """TODO ②"""
+    assert call() == TEXT, "检索服务已经整理好了，原样交给 LLM"
 
 
 def test_no_results_is_honest_not_error(fake_service):
-    fake_service["chunks"] = []
-    result = call()
-    assert result.startswith("没有检索到"), "空结果不是错误，要如实告诉 LLM"
+    fake_service["text"] = "没有检索到与「x」相关的内容。"
+    assert call().startswith("没有检索到"), "空结果不是错误，要如实告诉 LLM"
 
 
-# 500、连不上这类故障：加了重试和降级以后，行为变了，测试挪到 tests/test_resilience.py
+# 连不上、超时这类故障：重试和降级的测试在 tests/test_resilience.py

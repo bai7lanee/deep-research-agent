@@ -18,5 +18,5 @@ def clean_tools():
 @pytest.fixture(autouse=True)
 def fast_retry(monkeypatch):
     """测试里重试不用真的等 0.5 秒、1 秒……把"两次之间等多久"改成不等。"""
-    for fn in (rag.fetch_chunks, web.fetch_results):
+    for fn in (rag.fetch_docs, web.fetch_results):
         monkeypatch.setattr(fn.retry, "wait", wait_none())
