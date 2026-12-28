@@ -12,7 +12,8 @@
 - **四个工具**：查 TiDB 文档、网页搜索、计算器、当前时间，另有一个写长期记忆的 `remember`
 - **记忆**：滚动摘要压缩较早的对话；长期记忆按用户保存，换一个新对话也能用
 - **容错**：超时、重试；文档检索服务不可用时，改为在 TiDB 官网里搜索；步数用完时给出兜底回答并注明
-- **深度研究（命令行）**：拆题、并行调研、写报告，引用编号由代码统一分配和校验
+- **深度研究（命令行）**：拆题、并行调研、写报告，引用编号由代码统一分配和校验；可以先停下来让用户确认或删减计划，再开始调研
+- **通过 MCP 查文档**：文档检索服务以 MCP Server 的形式提供，Agent 作为 MCP 客户端调用
 
 ## 架构
 
@@ -95,7 +96,14 @@ uv run python -m app.serve
 uv run python -m app.research_graph
 ```
 
-加 `--compare` 会用单 Agent 再跑一遍同一道题，对比耗时和成本；加 `--check` 会在写完后让大模型核对报告的每一段是否有原文支持。
+先确认计划再调研，分两条命令；停下后进度存在 PostgreSQL 里，隔天再确认也能接着跑：
+
+```powershell
+uv run python -m app.research_confirm start --thread r1 "TiDB 和 MySQL 在隔离级别、在线 DDL、分区表三方面有什么区别？"
+uv run python -m app.research_confirm resume --thread r1 "1,3"    # 只留第 1、3 个；全部同意写 ok
+```
+
+用 `app.research_graph` 试跑时，加 `--compare` 会用单 Agent 再跑一遍同一道题，对比耗时和成本；加 `--check` 会在写完后让大模型核对报告的每一段是否有原文支持。
 
 ## 接口
 
@@ -169,8 +177,7 @@ uv run pytest
 ## 后续计划
 
 - 减少多 Agent 交接时丢失的信息，再用新的宽题评测
-- 研究计划先给用户确认再执行；用 MCP 提供文档检索
-- 长任务异步执行、缓存和压测
+- 长任务异步执行（包括在网页上确认研究计划）、缓存和压测
 - 登录、调用追踪、Docker Compose 一键部署
 
 ## 目录
@@ -180,6 +187,7 @@ uv run pytest
 | `app/agent_core.py` | 手写的 Agent 循环、系统提示词、工具执行 |
 | `app/graph_agent.py` | LangGraph 单 Agent、对话摘要 |
 | `app/research_graph.py` | 多 Agent 研究流程 |
+| `app/research_confirm.py` | 命令行里先确认计划再调研 |
 | `app/tools/` | 工具和容错 |
 | `app/memory.py`、`app/checkpoint.py` | 长期记忆、多轮对话存档 |
 | `app/main.py`、`app/static/` | 接口和网页 |
