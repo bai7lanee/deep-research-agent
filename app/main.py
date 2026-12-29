@@ -9,11 +9,13 @@ from fastapi.responses import FileResponse
 
 from app.checkpoint import open_checkpointer
 from app.config import Settings, get_settings
-from app.db import SessionDep
-from app.llm import AgentDep, StreamAgentDep
-from app.models import Conversation
+from app.db import SessionDep, SessionmakerDep
+from app.llm import AgentDep, ResearchGraphDep, StreamAgentDep
+from app.models import Conversation, ResearchTask  # noqa: F401  后者 submit_research 要用
 from app.persistence import save_run
-from app.schemas import ChatRequest, ChatResponse
+from app.research_graph import initial_research_state  # noqa: F401  submit_research 要用
+from app.research_tasks import run_task, start_background  # noqa: F401  submit_research 要用
+from app.schemas import ChatRequest, ChatResponse, ResearchRequest, ResearchSubmitted
 from app.serve import check_event_loop
 
 
@@ -149,3 +151,38 @@ async def chat_stream(
 @app.get("/", include_in_schema=False)
 async def home():
     return FileResponse(Path(__file__).parent / "static" / "index.html")
+
+
+# ═══════════════════════ D12：研究任务 ═══════════════════════
+
+
+@app.post("/research", status_code=202, response_model=ResearchSubmitted)
+async def submit_research(
+    req: ResearchRequest,
+    session: SessionDep,
+    sm: SessionmakerDep,
+    graph: ResearchGraphDep,
+):
+    """TODO（D12 第 4 步，你来写）：收下问题，发小票，把活交给后间。对照演示 d12_session_demo.py 里的 submit。
+
+    按顺序三件事：
+      ① 开一张小票 ResearchTask，写进账本
+      ② 交给后间：start_background(run_task(图, 开单, 编号, 开窗口的机器))
+      ③ 返回 {"id": ..., "status": ...}（牌子上写了 status_code=202，这里不用管状态码）
+
+    四个参数：
+      req      用户交来的东西，问题是 req.question
+      session  前台的窗口，① 用
+      sm       开窗口的机器，② 交给 run_task，它自己开窗口
+      graph    编辑部的图，② 交给 run_task
+
+    想清楚：
+      - ① 最后用 flush 还是 commit？后间会用【另一个窗口】来找这张小票
+      - ② 要不要写 await？
+      - 开单用 initial_research_state(问题)
+    """
+    task = ResearchTask(question=req.question)
+    session.add(task)
+    await session.commit()
+    start_background(run_task(graph, initial_research_state(req.question), task.id, sm))
+    return {"id": task.id, "status": task.status}

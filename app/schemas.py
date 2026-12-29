@@ -10,3 +10,17 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     answer: str
     conversation_id: int
+
+
+# ─────────────── D12：研究任务 ───────────────
+
+
+class ResearchRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+
+
+class ResearchSubmitted(BaseModel):
+    """取件小票：只有编号和状态，没有报告（这时候还没开始写）。"""
+
+    id: str
+    status: str

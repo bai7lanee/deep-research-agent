@@ -35,3 +35,6 @@ async def get_session() -> AsyncIterator[AsyncSession]:
 # 依赖的"类型别名"（FastAPI 官方推荐写法）：Annotated[真实类型, Depends(谁来给)]
 # 接口里写 session: SessionDep，意思是"这个参数是 AsyncSession，由 get_session 提供"。
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
+
+# D12：直接要"开窗口的机器"。接口自己用不着它，是替后台任务拿的：后台任务要自己开窗口。
+SessionmakerDep = Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)]

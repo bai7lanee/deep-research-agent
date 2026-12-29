@@ -17,6 +17,7 @@ from app.checkpoint import run_graph_turn
 from app.config import get_settings
 from app.db import get_sessionmaker
 from app.memory import DEFAULT_USER, MemoryStore
+from app.research_graph import build_research_graph
 from app.stream import run_graph_turn_stream
 
 Agent = Callable[[str, str, str], Awaitable[AgentRun]]   # "问题 + thread_id + user_id（D6-5），异步返回这一轮的 AgentRun"
@@ -74,3 +75,14 @@ def get_stream_agent(client: ClientDep, checkpointer: CheckpointerDep, memory: M
 
 AgentDep = Annotated[Agent, Depends(get_agent)]
 StreamAgentDep = Annotated[StreamAgent, Depends(get_stream_agent)]
+
+
+def get_research_graph(client: ClientDep, checkpointer: CheckpointerDep):
+    """D12：/research 用的编辑部图，出计划后会停下等用户确认（所以必须有存档员）。"""
+    s = get_settings()
+    return build_research_graph(
+        client, s.deepseek_model, s.max_agent_steps, need_confirm=True, checkpointer=checkpointer
+    )
+
+
+ResearchGraphDep = Annotated[Any, Depends(get_research_graph)]
