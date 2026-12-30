@@ -9,6 +9,7 @@ import asyncio
 
 import pytest
 from sqlalchemy import Text
+from sqlalchemy.exc import IntegrityError
 
 from app import models
 from tests.db_helpers import make_test_db
@@ -67,3 +68,38 @@ def test_columns_are_long_enough(Task):
     for name, longest in (("id", 32), ("status", len("waiting_confirm"))):
         length = cols[name].type.length
         assert length is None or length >= longest, f"{name} 最长 {longest} 个字符，{length} 放不下"
+
+
+# ─────────────── 第 7 步（幂等）：idempotency_key 这一列 ───────────────
+
+
+def save_two(Task, tmp_path, key_a, key_b):
+    """先后存两张小票，各自盖章。"""
+    sm = make_test_db(tmp_path / "t.db")
+
+    async def go():
+        for key in (key_a, key_b):
+            async with sm() as s:
+                s.add(Task(question="问题", idempotency_key=key))
+                await s.commit()
+
+    asyncio.run(go())
+
+
+def test_key_column(Task):
+    cols = Task.__table__.columns
+    assert "idempotency_key" in cols, "ResearchTask 还没有 idempotency_key 这一列"
+    col = cols["idempotency_key"]
+    assert col.nullable, "提交时可以不带编号（比如在 /docs 里手动试），要允许为空"
+    assert col.type.length is None or col.type.length >= 36, "常见的编号是 36 位的 UUID，要放得下"
+
+
+def test_key_same_key_rejected(Task, tmp_path):
+    with pytest.raises(IntegrityError):
+        save_two(Task, tmp_path, "k1", "k1")
+
+
+def test_key_different_or_empty_ok(Task, tmp_path):
+    save_two(Task, tmp_path, "k1", "k2")
+    (tmp_path / "t.db").unlink()
+    save_two(Task, tmp_path, None, None)  # 都没带编号：不算重复

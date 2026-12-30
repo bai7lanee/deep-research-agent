@@ -3,10 +3,12 @@ from contextlib import asynccontextmanager
 from typing import Annotated
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.responses import FileResponse
-from langgraph.types import Command  # noqa: F401  confirm_research 要用
+from langgraph.types import Command
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError  # noqa: F401  submit_research 要用
 
 from app.checkpoint import open_checkpointer
 from app.config import Settings, get_settings
@@ -14,7 +16,7 @@ from app.db import SessionDep, SessionmakerDep
 from app.llm import AgentDep, ResearchGraphDep, StreamAgentDep
 from app.models import Conversation, ResearchTask
 from app.persistence import save_run
-from app.research_confirm import parse_reply  # noqa: F401  confirm_research 要用
+from app.research_confirm import parse_reply
 from app.research_graph import initial_research_state
 from app.research_tasks import read_plan, run_task, start_background
 from app.schemas import (
@@ -171,6 +173,7 @@ async def submit_research(
     session: SessionDep,
     sm: SessionmakerDep,
     graph: ResearchGraphDep,
+    idempotency_key: Annotated[str | None, Header(max_length=100)] = None,
 ):
     """TODO（D12 第 4 步，你来写）：收下问题，发小票，把活交给后间。对照演示 d12_session_demo.py 里的 submit。
 
@@ -190,9 +193,31 @@ async def submit_research(
       - ② 要不要写 await？
       - 开单用 initial_research_state(问题)
     """
-    task = ResearchTask(question=req.question)
+    # TODO（D12 第 7 步 · 前半，你来写）：带了编号，就先查账本里有没有这个编号的小票
+    #   有     → 直接返回原来那张的 id 和 status，不开新票，也不交给后间
+    #   没有   → 往下走，开新票；开票时把 idempotency_key 一起写上（改下面那行）
+    #   没带编号（None）→ 不用查，直接开新票
+    #   测试：uv run pytest tests/test_research_api.py -x -k same_key
+    if idempotency_key is not None:
+        task = await session.scalar(
+            select(ResearchTask).where(ResearchTask.idempotency_key == idempotency_key)
+        )
+        if task is not None:
+            return {"id": task.id, "status": task.status}
+    task = ResearchTask(question=req.question, idempotency_key=idempotency_key)
     session.add(task)
-    await session.commit()
+    # TODO（D12 第 7 步 · 后半，你来写）：两个请求同时到，都没查到，都来开票 → 后盖章的那个会抛 IntegrityError
+    #   接住它，做三件事：① await session.rollback()  ② 再查一次账本  ③ 返回查到的那张
+    #   测试：uv run pytest tests/test_research_api.py -x -k race
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        existing_task = await session.scalar(
+            select(ResearchTask).where(ResearchTask.idempotency_key == idempotency_key)
+        )
+        return {"id": existing_task.id, "status": existing_task.status}
+
     start_background(run_task(graph, initial_research_state(req.question), task.id, sm))
     return {"id": task.id, "status": task.status}
 

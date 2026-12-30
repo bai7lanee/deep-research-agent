@@ -10,6 +10,7 @@ import asyncio
 import httpx
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.checkpoint import SERDE
 from app.db import get_session, get_sessionmaker
@@ -304,3 +305,85 @@ def test_confirm_again_409(db):
     [first, second], final, _ = run_confirm(db, "ok", "ok")
     assert first.status_code == 202 and second.status_code == 409
     assert final["status"] == "done"
+
+
+# ─────────────── 第 7 步：幂等 ───────────────
+
+
+def submit_with_keys(db, *keys):
+    """依次提交，每次带上对应的编号（None = 不带），每次都等后间做完。返回（每次的响应，账本，假图）。"""
+
+    async def go():
+        graph = SlowGraph(db)
+        graph.gate.set()
+        app.dependency_overrides[get_research_graph] = lambda: graph
+        async with new_client() as c:
+            responses = []
+            for key in keys:
+                headers = {} if key is None else {"Idempotency-Key": key}
+                responses.append(await c.post("/research", json={"question": Q}, headers=headers))
+                await finish_background()
+        return responses, await all_rows(db, ResearchTask), graph
+
+    return asyncio.run(go())
+
+
+def test_same_key_returns_same_ticket(db):
+    [first, second], rows, graph = submit_with_keys(db, "k1", "k1")
+    assert first.status_code == second.status_code == 202
+    assert len(rows) == 1 and rows[0].idempotency_key == "k1", "同一个编号只能有一张小票，并且编号要写进账本"
+    assert second.json() == {"id": first.json()["id"], "status": "done"}, "第二次返回原来那张，状态是它现在的状态"
+    assert len(graph.calls) == 1, "后间只能跑一次：每跑一次都要花钱"
+
+
+def test_not_same_key_gives_new_ticket(db):
+    responses, rows, graph = submit_with_keys(db, "k1", "k2")
+    assert len({r.json()["id"] for r in responses}) == 2 and len(rows) == len(graph.calls) == 2
+
+
+def test_no_key_is_not_same_key(db):
+    """没带编号的两次提交，不能互相当成重复。"""
+    responses, rows, graph = submit_with_keys(db, None, None)
+    assert len({r.json()["id"] for r in responses}) == 2 and len(rows) == len(graph.calls) == 2
+
+
+# 后半：-k race
+
+
+def test_race_same_key_only_one_ticket(db):
+    """两个带同一编号的请求同时到。用一道"栅栏"保证：两边都查完账本（都没查到），才放它们去开票。"""
+
+    async def go():
+        barrier = asyncio.Barrier(2)
+
+        class RacingSession(AsyncSession):
+            looked = False
+
+            async def scalar(self, *args, **kwargs):
+                found = await super().scalar(*args, **kwargs)
+                if not self.looked:  # 只拦每个请求的第一次查询
+                    self.looked = True
+                    await barrier.wait()
+                return found
+
+        async def racing_session():
+            async with RacingSession(db.kw["bind"], expire_on_commit=False) as s:
+                yield s
+
+        graph = SlowGraph(db)
+        graph.gate.set()
+        app.dependency_overrides[get_session] = racing_session
+        app.dependency_overrides[get_research_graph] = lambda: graph
+        async with new_client() as c:
+
+            async def post():
+                return await c.post("/research", json={"question": Q}, headers={"Idempotency-Key": "k1"})
+
+            responses = await asyncio.wait_for(asyncio.gather(post(), post()), timeout=10)
+            await finish_background()
+        return responses, await all_rows(db, ResearchTask), graph
+
+    responses, rows, graph = asyncio.run(go())
+    assert [r.status_code for r in responses] == [202, 202], "后到的那个也要正常拿到小票，不能报错"
+    assert len(rows) == 1 and {r.json()["id"] for r in responses} == {rows[0].id}, "两个请求拿到的是同一张"
+    assert len(graph.calls) == 1, "后间只能跑一次"
