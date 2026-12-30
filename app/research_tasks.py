@@ -13,10 +13,12 @@ import asyncio
 from collections.abc import Coroutine
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models import ResearchTask
-from app.research_confirm import config_for  # noqa: F401  run_task 要用
+from app.research_confirm import config_for
+from app.research_graph import initial_research_state
 
 
 # ═══════════════════════ 脚手架：改账本 ═══════════════════════
@@ -103,3 +105,52 @@ async def run_task(
         await update_task(sm, task_id, status="waiting_confirm")
     else:
         await update_task(sm, task_id, status="done", report=result["report"])
+
+
+# ═══════════════════════ D12 第 9 步：崩溃后续跑 ═══════════════════════
+
+
+async def stop_background() -> None:
+    """（Claude 写）正常关服务（Ctrl+C）时调用：让后间的活立刻停下。小票会留在 running，下次启动接着跑。
+
+    为什么不会被记成 failed：取消任务抛的是 CancelledError，它不属于 Exception，run_task 的 except 接不住，正合适。
+    不主动停的话：存档员先断开连接，图报"连接已关闭"，反而会被记成 failed，下次就不会续跑了。
+    """
+    jobs = list(BACKGROUND)
+    for job in jobs:
+        job.cancel()
+    await asyncio.gather(*jobs, return_exceptions=True)
+
+
+async def resume_unfinished(app, sm: async_sessionmaker[AsyncSession]) -> None:
+    """TODO（D12 第 9 步，你来写）：服务启动时调用一次，把上次断掉的任务接着跑。
+
+      ① 从账本里找出所有 status 是 running 的小票
+      ② 对每一张，看它有没有存档，决定交给图什么：
+           有存档   → None（从存档接着做）
+           没有存档 → 开单 initial_research_state(原问题)，从头开始
+      ③ 交给后间：和 submit_research 一样，start_background(run_task(图, 交什么, 编号, sm))
+
+    提示：
+      - 这里不是接口函数，没有 session，要用 sm 自己开窗口（和 update_task 一样）
+      - 找一张用 scalar，找很多张用 scalars，再 .all() 变成列表：
+            tasks = (await s.scalars(select(哪本账).where(条件))).all()
+      - 有没有存档：snapshot = await app.aget_state(config_for(编号))，snapshot.values 是空的就是没有存档
+        （D11 的 start_command 用过）
+
+    只适合开一个服务：开两个的话，第二个启动时会把第一个正在跑的也当成断掉的。
+    """
+    async with sm() as s:
+        tasks = (
+            await s.scalars(
+                select(ResearchTask).where(ResearchTask.status == "running")
+            )
+        ).all()
+
+    for task in tasks:
+        snapshot = await app.aget_state(config_for(task.id))
+        if snapshot.values:
+            graph_input = None
+        else:
+            graph_input = initial_research_state(task.question)
+        start_background(run_task(app, graph_input, task.id, sm))

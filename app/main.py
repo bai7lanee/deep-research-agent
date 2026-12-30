@@ -7,18 +7,31 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.responses import FileResponse
 from langgraph.types import Command
-from sqlalchemy import select, update  # noqa: F401  update：confirm_research 要用
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.checkpoint import open_checkpointer
 from app.config import Settings, get_settings
-from app.db import SessionDep, SessionmakerDep
-from app.llm import AgentDep, ResearchGraphDep, StreamAgentDep
+from app.db import SessionDep, SessionmakerDep, get_sessionmaker
+from app.llm import (
+    AgentDep,
+    ResearchGraphDep,
+    StreamAgentDep,
+    get_client,
+    get_research_graph,
+)
 from app.models import Conversation, ResearchTask
 from app.persistence import save_run
 from app.research_confirm import parse_reply
 from app.research_graph import initial_research_state
-from app.research_tasks import read_plan, run_task, start_background
+from app.research_tasks import (
+    BACKGROUND,
+    read_plan,
+    resume_unfinished,
+    run_task,
+    start_background,
+    stop_background,
+)
 from app.schemas import (
     ChatRequest,
     ChatResponse,
@@ -41,7 +54,15 @@ async def lifespan(app: FastAPI):
     check_event_loop()
     async with open_checkpointer(get_settings().database_url) as checkpointer:
         app.state.checkpointer = checkpointer
+        # D12 第 9 步：开门时，把上次断掉的研究任务交给后间接着跑（不等它们跑完）
+        await resume_unfinished(
+            get_research_graph(get_client(), checkpointer), get_sessionmaker()
+        )
+        if BACKGROUND:
+            print(f"[启动] 接着跑上次断掉的 {len(BACKGROUND)} 个研究任务")
         yield
+        # 关门时：先让后间停手，再断开存档员。小票留在 running，下次开门接着跑
+        await stop_background()
 
 
 app = FastAPI(title="DeepResearch Agent", lifespan=lifespan)
