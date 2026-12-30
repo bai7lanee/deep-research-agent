@@ -6,16 +6,25 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.responses import FileResponse
+from langgraph.types import Command  # noqa: F401  confirm_research 要用
 
 from app.checkpoint import open_checkpointer
 from app.config import Settings, get_settings
 from app.db import SessionDep, SessionmakerDep
 from app.llm import AgentDep, ResearchGraphDep, StreamAgentDep
-from app.models import Conversation, ResearchTask  # noqa: F401  后者 submit_research 要用
+from app.models import Conversation, ResearchTask
 from app.persistence import save_run
-from app.research_graph import initial_research_state  # noqa: F401  submit_research 要用
-from app.research_tasks import run_task, start_background  # noqa: F401  submit_research 要用
-from app.schemas import ChatRequest, ChatResponse, ResearchRequest, ResearchSubmitted
+from app.research_confirm import parse_reply  # noqa: F401  confirm_research 要用
+from app.research_graph import initial_research_state
+from app.research_tasks import read_plan, run_task, start_background
+from app.schemas import (
+    ChatRequest,
+    ChatResponse,
+    ConfirmRequest,
+    ResearchRequest,
+    ResearchStatus,
+    ResearchSubmitted,
+)
 from app.serve import check_event_loop
 
 
@@ -185,4 +194,71 @@ async def submit_research(
     session.add(task)
     await session.commit()
     start_background(run_task(graph, initial_research_state(req.question), task.id, sm))
+    return {"id": task.id, "status": task.status}
+
+
+@app.get("/research/{task_id}", response_model=ResearchStatus)
+async def get_research(task_id: str, session: SessionDep, graph: ResearchGraphDep):
+    """TODO（D12 第 5 步，你来写）：凭编号查账本。
+
+    task_id 是从网址里来的：请求 GET /research/abc，这里拿到的就是 "abc"。
+
+      找到了    → 直接 return 这张小票（FastAPI 会按 ResearchStatus 挑出那四列）
+      没找到    → 404，detail 写 f"研究任务 {task_id} 不存在"
+
+    提示：上面的 get_conversation_id 里，两件事都写过（查一行、404）。
+    """
+    task = await session.get(ResearchTask, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail=f"研究任务 {task_id} 不存在")
+    # （Claude 加）停下来等确认时，把计划也给用户看，否则他不知道在确认什么
+    plan = None
+    if task.status == "waiting_confirm":
+        plan = await read_plan(graph, task_id)
+    return ResearchStatus(
+        id=task.id,
+        status=task.status,
+        report=task.report,
+        error=task.error,
+        plan=plan,
+    )
+
+
+@app.post(
+    "/research/{task_id}/confirm", status_code=202, response_model=ResearchSubmitted
+)
+async def confirm_research(
+    task_id: str,
+    req: ConfirmRequest,
+    session: SessionDep,
+    sm: SessionmakerDep,
+    graph: ResearchGraphDep,
+):
+    """TODO（D12 第 6 步，你来写）：用户确认计划，让图接着跑。分两半写，前半绿了再写后半。"""
+
+    # ── 前半：拦住不该确认的 ─────────────────────────────────
+    #   ① 没有这张小票             → 404（和 get_research 一样）
+    #   ② 小票不是 waiting_confirm → 409，detail 写 f"现在是 {小票的状态}，不需要确认"
+    #   测试：uv run pytest tests/test_research_api.py -x -k guard
+    task = await session.get(ResearchTask, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail=f"研究任务 {task_id} 不存在")
+    if task.status != "waiting_confirm":
+        raise HTTPException(status_code=409, detail=f"现在是 {task.status}，不需要确认")
+
+    # ── 后半：确认，接着跑 ───────────────────────────────────
+    #   ③ 看懂用户的答复：计划用 read_plan(graph, task_id) 读出来（要 await），再交给 D11 的 parse_reply。
+    #      它看不懂时会抛 ValueError → 接住，换成 422，detail 写 str(e)
+    #   ④ 账本改回 running，commit
+    #   ⑤ 交给后间：和 submit_research 一样，只是开单换成 Command(resume=答复)
+    #   ⑥ 返回 id 和 status，和 submit_research 一样
+    #   测试：uv run pytest tests/test_research_api.py -x -k confirm
+    plan = await read_plan(graph, task_id)
+    try:
+        reply = parse_reply(req.reply, plan)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    task.status = "running"
+    await session.commit()
+    start_background(run_task(graph, Command(resume=reply), task.id, sm))
     return {"id": task.id, "status": task.status}

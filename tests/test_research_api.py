@@ -9,15 +9,19 @@ import asyncio
 
 import httpx
 import pytest
+from langgraph.checkpoint.memory import InMemorySaver
 
+from app.checkpoint import SERDE
 from app.db import get_session, get_sessionmaker
 from app.llm import get_research_graph
 from app.main import app
 from app.models import ResearchTask
 from app.research_confirm import config_for
-from app.research_graph import initial_research_state
+from app.research_graph import build_research_graph, initial_research_state
 from app.research_tasks import BACKGROUND
 from tests.db_helpers import all_rows, make_test_db
+from tests.test_agent_core import FakeClient
+from tests.test_research_graph import SUBS, is_planner_call, is_researcher_call, research_script, which_sub
 
 Q = "TiDB 和 MySQL 有什么区别？"
 
@@ -114,3 +118,189 @@ def test_empty_question_422(db):
 
     assert asyncio.run(go()).status_code == 422
     assert asyncio.run(all_rows(db, ResearchTask)) == [], "问题是空的，不应该发小票"
+
+
+# ─────────────── 第 5 步：GET /research/{id} ───────────────
+
+
+def get_after(db, **columns):
+    """直接在账本上放一张小票，再用接口去查。返回（编号，响应）。"""
+
+    async def go():
+        async with db() as s:
+            task = ResearchTask(question=Q, **columns)
+            s.add(task)
+            await s.commit()
+        app.dependency_overrides[get_research_graph] = lambda: SlowGraph(db)
+        async with new_client() as c:
+            return task.id, await c.get(f"/research/{task.id}")
+
+    return asyncio.run(go())
+
+
+def test_get_running(db):
+    task_id, resp = get_after(db)
+    assert resp.status_code == 200, "查到了就是 200，哪怕活还没做完：这次【查询】是成功的"
+    assert resp.json() == {"id": task_id, "status": "running", "report": None, "error": None, "plan": None}
+
+
+def test_get_done_and_failed(db):
+    _, done = get_after(db, status="done", report="写好的报告")
+    assert done.json()["status"] == "done" and done.json()["report"] == "写好的报告"
+    _, failed = get_after(db, status="failed", error="RuntimeError: 数据库断了")
+    assert failed.json()["status"] == "failed" and failed.json()["error"] == "RuntimeError: 数据库断了"
+
+
+def test_get_unknown_404(db):
+    async def go():
+        app.dependency_overrides[get_research_graph] = lambda: SlowGraph(db)
+        async with new_client() as c:
+            return await c.get("/research/no-such-id")
+
+    resp = asyncio.run(go())
+    assert resp.status_code == 404
+    assert "no-such-id" in resp.json()["detail"]
+
+
+def test_submit_then_get(db):
+    """两个接口连起来：提交 → 凭编号查（在跑）→ 后间做完 → 再查（有报告）。"""
+
+    async def go():
+        graph = SlowGraph(db)
+        app.dependency_overrides[get_research_graph] = lambda: graph
+        async with new_client() as c:
+            task_id = (await submit(c)).json()["id"]
+            first = (await c.get(f"/research/{task_id}")).json()
+            graph.gate.set()
+            await asyncio.gather(*BACKGROUND, return_exceptions=True)
+            return first, (await c.get(f"/research/{task_id}")).json()
+
+    first, second = asyncio.run(go())
+    assert first["status"] == "running" and first["report"] is None
+    assert second["status"] == "done" and second["report"] == "写好的报告"
+
+
+# ─────────────── 第 6 步：POST /research/{id}/confirm ───────────────
+
+
+def use_real_graph() -> FakeClient:
+    """真的图 + 假 LLM + 内存存档员：提交后真的会停在 confirm。返回假 LLM，能数它被问了几次。"""
+    fake = FakeClient(research_script)
+    graph = build_research_graph(
+        fake, "fake", need_confirm=True, checkpointer=InMemorySaver(serde=SERDE)
+    )
+    app.dependency_overrides[get_research_graph] = lambda: graph
+    return fake
+
+
+async def finish_background():
+    await asyncio.gather(*BACKGROUND, return_exceptions=True)
+
+
+async def submit_until_waiting(c) -> str:
+    """提交，等主编拆完题、图停在 confirm。返回编号。"""
+    task_id = (await submit(c)).json()["id"]
+    await finish_background()
+    return task_id
+
+
+async def confirm(c, task_id, reply="ok"):
+    try:
+        return await asyncio.wait_for(c.post(f"/research/{task_id}/confirm", json={"reply": reply}), timeout=2)
+    except TimeoutError:
+        pytest.fail("确认接口一直没返回：是不是在等后间做完？")
+
+
+def test_get_shows_plan_when_waiting(db):
+    async def go():
+        use_real_graph()
+        async with new_client() as c:
+            task_id = await submit_until_waiting(c)
+            return (await c.get(f"/research/{task_id}")).json()
+
+    body = asyncio.run(go())
+    assert body["status"] == "waiting_confirm" and body["plan"] == list(SUBS)
+
+
+# 前半：-k guard
+
+
+def test_guard_unknown_404(db):
+    async def go():
+        use_real_graph()
+        async with new_client() as c:
+            return await confirm(c, "no-such-id")
+
+    resp = asyncio.run(go())
+    assert resp.status_code == 404 and "no-such-id" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("status", ["running", "done", "failed"])
+def test_guard_wrong_status_409(db, status):
+    async def go():
+        fake = use_real_graph()
+        async with db() as s:
+            task = ResearchTask(question=Q, status=status)
+            s.add(task)
+            await s.commit()
+        async with new_client() as c:
+            resp = await confirm(c, task.id)
+        await finish_background()
+        async with db() as s:
+            return resp, await s.get(ResearchTask, task.id), fake
+
+    resp, row, fake = asyncio.run(go())
+    assert resp.status_code == 409, f"小票是 {status}，不是在等确认，应该 409"
+    assert status in resp.json()["detail"], "告诉用户现在是什么状态"
+    assert row.status == status and fake.calls == [], "被拦下来的请求，账本不能动，图也不能跑"
+
+
+# 后半：-k confirm
+
+
+def run_confirm(db, *replies):
+    """提交 → 停下 → 依次用 replies 确认，每次都等后间做完。返回（每次的响应，最后查到的，假 LLM）。"""
+
+    async def go():
+        fake = use_real_graph()
+        async with new_client() as c:
+            task_id = await submit_until_waiting(c)
+            responses = []
+            for reply in replies:
+                responses.append(await confirm(c, task_id, reply))
+                await finish_background()
+            return responses, (await c.get(f"/research/{task_id}")).json(), fake
+
+    return asyncio.run(go())
+
+
+def test_confirm_ok_runs_to_done(db):
+    [resp], final, fake = run_confirm(db, "ok")
+    assert resp.status_code == 202
+    assert resp.json() == {"id": final["id"], "status": "running"}, "接口返回时，账本应该已经改回 running"
+    assert final["status"] == "done" and final["report"].startswith("写好的报告")
+    assert sum(is_planner_call(kw) for kw in fake.calls) == 1, "确认之后不该再拆一次题"
+
+
+def test_confirm_part_of_plan(db):
+    _, final, fake = run_confirm(db, "1,3")
+    subs = list(SUBS)
+    assert final["status"] == "done"
+    assert {which_sub(kw) for kw in fake.calls if is_researcher_call(kw)} == {subs[0], subs[2]}
+
+
+def test_confirm_bad_reply_422_then_retry(db):
+    """答复看不懂 → 422，账本和图都不动；换个写法再来一次就行。"""
+    [bad], still, fake = run_confirm(db, "同意")
+    assert bad.status_code == 422 and "同意" in bad.json()["detail"]
+    assert still["status"] == "waiting_confirm" and still["plan"] == list(SUBS)
+    assert not any(is_researcher_call(kw) for kw in fake.calls)
+
+    [_, good], final, _ = run_confirm(db, "同意", "ok")
+    assert good.status_code == 202 and final["status"] == "done"
+
+
+def test_confirm_again_409(db):
+    [first, second], final, _ = run_confirm(db, "ok", "ok")
+    assert first.status_code == 202 and second.status_code == 409
+    assert final["status"] == "done"

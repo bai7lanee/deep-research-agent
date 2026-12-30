@@ -24,3 +24,19 @@ class ResearchSubmitted(BaseModel):
 
     id: str
     status: str
+
+
+class ResearchStatus(BaseModel):
+    """凭编号来查时看到的东西。没做完时 report 是空的，没出错时 error 是空的。"""
+
+    id: str
+    status: str
+    report: str | None
+    error: str | None
+    plan: list[str] | None = None  # 只有停在 waiting_confirm 时才有：等用户确认的子问题
+
+
+class ConfirmRequest(BaseModel):
+    """用户对计划的答复，写法和 D11 命令行一样："ok"，或者 "1,3"。"""
+
+    reply: str = Field(max_length=200)

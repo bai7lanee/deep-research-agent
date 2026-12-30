@@ -37,6 +37,18 @@ async def update_task(
         await s.commit()
 
 
+# ═══════════════════════ 脚手架：看计划 ═══════════════════════
+
+
+async def read_plan(graph, task_id: str) -> list[str]:
+    """（Claude 写）图停在 confirm 时，把计划从存档里读出来。和 D11 的 resume_command 读法一样。
+
+    账本上没有计划这一列：计划本来就在 checkpoint 里，不用再抄一份。
+    """
+    snapshot = await graph.aget_state(config_for(task_id))
+    return snapshot.interrupts[0].value["sub_questions"]
+
+
 # ═══════════════════════ 脚手架：交给后间 ═══════════════════════
 
 BACKGROUND: set[asyncio.Task] = set()  # 后间正在做的活
