@@ -7,8 +7,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.responses import FileResponse
 from langgraph.types import Command
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError  # noqa: F401  submit_research 要用
+from sqlalchemy import select, update  # noqa: F401  update：confirm_research 要用
+from sqlalchemy.exc import IntegrityError
 
 from app.checkpoint import open_checkpointer
 from app.config import Settings, get_settings
@@ -283,7 +283,20 @@ async def confirm_research(
         reply = parse_reply(req.reply, plan)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
-    task.status = "running"
+    # TODO（D12 第 8 步，你来写）：连点两次"确认"，两个请求都看到 waiting_confirm，都放行，图会跑两遍
+    #   把下面这行 task.status = "running" 换成"带条件的更新"：看和改一口气做完
+    #     改到 0 行 → 来晚了，409（detail 自己写一句用户看得懂的）
+    #     改到 1 行 → 往下走：commit，交给后间
+    #   测试：uv run pytest tests/test_research_api.py -x -k double
+    result = await session.execute(
+        update(ResearchTask)
+        .where(ResearchTask.id == task_id, ResearchTask.status == "waiting_confirm")
+        .values(status="running")
+    )
+    if result.rowcount == 0:
+        raise HTTPException(
+            status_code=409, detail=f"已经确认过了，不用再点: {task.id}"
+        )
     await session.commit()
     start_background(run_task(graph, Command(resume=reply), task.id, sm))
     return {"id": task.id, "status": task.status}

@@ -22,7 +22,14 @@ from app.research_graph import build_research_graph, initial_research_state
 from app.research_tasks import BACKGROUND
 from tests.db_helpers import all_rows, make_test_db
 from tests.test_agent_core import FakeClient
-from tests.test_research_graph import SUBS, is_planner_call, is_researcher_call, research_script, which_sub
+from tests.test_research_graph import (
+    SUBS,
+    is_planner_call,
+    is_researcher_call,
+    is_writer_call,
+    research_script,
+    which_sub,
+)
 
 Q = "TiDB 和 MySQL 有什么区别？"
 
@@ -387,3 +394,44 @@ def test_race_same_key_only_one_ticket(db):
     assert [r.status_code for r in responses] == [202, 202], "后到的那个也要正常拿到小票，不能报错"
     assert len(rows) == 1 and {r.json()["id"] for r in responses} == {rows[0].id}, "两个请求拿到的是同一张"
     assert len(graph.calls) == 1, "后间只能跑一次"
+
+
+# ─────────────── 第 8 步：连点两次"确认" ───────────────
+
+
+def test_double_confirm_runs_once(db):
+    """两个确认同时到。栅栏保证：两边都看过小票（都是 waiting_confirm），才放它们去改。"""
+
+    async def go():
+        fake = use_real_graph()
+        async with new_client() as c:
+            task_id = await submit_until_waiting(c)
+            barrier = asyncio.Barrier(2)
+
+            class RacingSession(AsyncSession):
+                looked = False
+
+                async def get(self, *args, **kwargs):
+                    found = await super().get(*args, **kwargs)
+                    if not self.looked:  # 只拦每个请求的第一次查询
+                        self.looked = True
+                        await barrier.wait()
+                    return found
+
+            async def racing_session():
+                async with RacingSession(db.kw["bind"], expire_on_commit=False) as s:
+                    yield s
+
+            app.dependency_overrides[get_session] = racing_session
+            responses = await asyncio.wait_for(
+                asyncio.gather(confirm(c, task_id, "ok"), confirm(c, task_id, "ok")), timeout=10
+            )
+            await finish_background()
+        async with db() as s:
+            return responses, await s.get(ResearchTask, task_id), fake
+
+    responses, row, fake = asyncio.run(go())
+    codes = sorted(r.status_code for r in responses)
+    assert codes == [202, 409], f"只能有一个成功，另一个应该是 409，现在是 {codes}"
+    assert sum(is_writer_call(kw) for kw in fake.calls) == 1, "报告只能写一次"
+    assert row.status == "done"
